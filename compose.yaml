@@ -1,0 +1,16 @@
+name: feiyu-super
+
+services:
+  feiyu:
+    build: .
+    env_file: .env
+    environment:
+      FEIYU_DB_PATH: /app/data/feiyu.sqlite3
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - feiyu-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  feiyu-data:

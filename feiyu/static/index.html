@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#edf2ef">
+  <title>肥鱼 Super · QQ 机器人控制台</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/fish.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <div class="shell" id="shell" hidden>
+    <header class="topbar">
+      <a class="brand" href="#overview" aria-label="肥鱼 Super 总览">
+        <img src="/assets/fish.svg" alt="" width="34" height="34"><span>肥鱼 <b>Super</b></span>
+      </a>
+      <span class="top-context">QQ 机器人控制台</span>
+      <div class="top-actions">
+        <span class="top-health"><span class="dot" id="service-dot"></span><span id="service-state">正在读取</span></span>
+        <button class="button quiet" id="logout" type="button">退出</button>
+      </div>
+    </header>
+
+    <nav class="sidebar" aria-label="控制台导航">
+      <a class="nav-item" href="#overview" aria-current="location"><span class="nav-icon overview-icon" aria-hidden="true"></span>运行总览</a>
+      <a class="nav-item" href="#access"><span class="nav-icon link-icon" aria-hidden="true"></span>QQ 接入</a>
+      <a class="nav-item" href="#configuration"><span class="nav-icon settings-icon" aria-hidden="true"></span>模型与消息</a>
+      <a class="nav-item" href="#activity"><span class="nav-icon logs-icon" aria-hidden="true"></span>运行日志</a>
+      <span class="version" id="version" hidden></span>
+    </nav>
+
+    <main class="sheet">
+      <section id="overview" aria-labelledby="overview-title">
+        <div class="page-heading">
+          <div>
+            <h1 id="overview-title">运行总览</h1>
+            <p class="muted" id="summary" aria-live="polite">正在读取机器人状态…</p>
+          </div>
+          <button class="button" type="button" id="refresh">刷新状态</button>
+        </div>
+
+        <div class="route" aria-label="QQ 消息处理链路">
+          <a class="route-step" href="#access">
+            <span class="route-label"><span id="qq-dot" class="dot"></span> QQ 接入 <span aria-hidden="true" class="route-arrow">↗</span></span>
+            <strong id="qq-state">—</strong>
+            <span class="muted route-detail" id="qq-detail">反向 WebSocket</span>
+          </a>
+          <a class="route-step" href="#configuration">
+            <span class="route-label"><span id="model-dot" class="dot"></span> 模型调用 <span aria-hidden="true" class="route-arrow">↗</span></span>
+            <strong id="model-state">—</strong>
+            <span class="muted route-detail" id="model-detail">Chat Completions</span>
+          </a>
+          <a class="route-step" href="#activity">
+            <span class="route-label"><span id="reply-dot" class="dot"></span> QQ 回复 <span aria-hidden="true" class="route-arrow">↗</span></span>
+            <strong id="reply-state">—</strong>
+            <span class="muted route-detail" id="reply-detail">等待发送回执</span>
+          </a>
+        </div>
+        <p class="feedback" id="sync-feedback" role="status" hidden></p>
+      </section>
+
+      <section id="access" class="access" aria-labelledby="access-title">
+        <div class="section-heading">
+          <div><h2 id="access-title">QQ 接入</h2><p class="muted">在 NapCat 网络配置中新建 WebSocket 客户端，填写地址和同一枚 OneBot Token。</p></div>
+          <button class="button" type="button" id="copy-url">复制地址</button>
+        </div>
+        <code id="ws-url" class="endpoint">正在读取接入地址…</code>
+        <p id="connect-hint" class="muted hint">连接后在 QQ 私聊发送 <code>/ping</code>，确认可以收发消息。</p>
+        <p class="feedback" id="copy-feedback" role="status" hidden></p>
+      </section>
+
+      <div id="configuration" class="work-grid">
+        <section class="panel" aria-labelledby="configuration-title">
+          <div class="panel-heading">
+            <h2 id="configuration-title">模型与消息</h2>
+            <span class="muted" id="key-state">读取 API Key 状态…</span>
+          </div>
+          <form id="settings-form">
+            <div class="model-fields">
+              <div class="field">
+                <label for="model-base">模型 API 地址</label>
+                <input id="model-base" type="url" inputmode="url" maxlength="500" placeholder="https://api.openai.com/v1">
+              </div>
+              <div class="field">
+                <label for="model-name">模型名称</label>
+                <input id="model-name" maxlength="150" placeholder="填写模型 ID">
+              </div>
+            </div>
+            <div class="field">
+              <label for="system-prompt">系统提示词</label>
+              <textarea id="system-prompt" rows="2" maxlength="5000"></textarea>
+            </div>
+            <div class="message-fields">
+              <div class="field">
+                <label for="groups">启用的 QQ 群</label>
+                <input id="groups" aria-describedby="groups-hint" placeholder="输入群号，多个用逗号分隔">
+                <span class="muted hint" id="groups-hint">仅被 @ 时回复，留空则关闭群聊。</span>
+              </div>
+              <div class="field history-field">
+                <label for="history-turns">会话保留轮数</label>
+                <input id="history-turns" type="number" min="1" max="20" required>
+              </div>
+            </div>
+            <div class="form-footer">
+              <label class="switch-label"><input id="private-enabled" type="checkbox">启用私聊</label>
+              <button type="submit" class="button primary">保存配置</button>
+            </div>
+            <p id="save-feedback" class="feedback" role="status" hidden></p>
+          </form>
+        </section>
+
+        <section class="panel trial-panel" aria-labelledby="trial-title">
+          <div class="panel-heading"><h2 id="trial-title">模型试聊</h2></div>
+          <div id="trial-output" class="trial-output" role="status">
+            <div class="empty-state" id="trial-empty">
+              <span class="chat-mark" aria-hidden="true"></span>
+              <strong>验证模型回复</strong>
+              <p class="muted">保存模型配置后，在这里发一条消息。</p>
+            </div>
+            <div id="trial-result" hidden>
+              <p id="trial-question" class="trial-question"></p>
+              <p id="trial-reply" class="trial-reply"></p>
+              <p id="trial-meta" class="muted hint"></p>
+            </div>
+          </div>
+          <form id="trial-form">
+            <label class="visually-hidden" for="trial-message">试聊消息</label>
+            <div class="composer">
+              <input id="trial-message" maxlength="4000" placeholder="例如：用一句话介绍你自己" required>
+              <button class="button" id="trial-send" type="submit" disabled>发送</button>
+            </div>
+            <p id="trial-feedback" class="feedback" role="status" hidden></p>
+          </form>
+        </section>
+      </div>
+
+      <section id="activity" class="panel activity-panel" aria-labelledby="activity-title">
+        <div class="panel-heading">
+          <h2 id="activity-title">运行日志</h2>
+          <label class="log-filter"><span class="visually-hidden">筛选日志</span>
+            <select id="activity-filter"><option value="">全部级别</option><option value="error">错误</option><option value="warning">警告</option><option value="info">信息</option></select>
+          </label>
+        </div>
+        <table>
+          <thead><tr><th scope="col">时间</th><th scope="col">来源</th><th scope="col">级别</th><th scope="col">详情</th></tr></thead>
+          <tbody id="events"></tbody>
+        </table>
+        <p class="empty-log muted" id="empty-log">正在读取日志…</p>
+      </section>
+    </main>
+  </div>
+  <div class="auth-shell" id="auth">
+    <section class="auth-card" aria-labelledby="login-title">
+      <div class="brand"><img src="/assets/fish.svg" alt="" width="34" height="34"><span>肥鱼 <b>Super</b></span></div>
+      <h1 id="login-title">登录控制台</h1>
+      <p class="muted">使用部署时设置的管理 Token 登录。</p>
+      <form id="login-form">
+        <label for="login-token">管理 Token</label>
+        <input id="login-token" name="token" type="password" autocomplete="current-password" maxlength="1024" required>
+        <button class="button primary" type="submit">登录</button>
+        <p class="feedback" id="login-feedback" role="status"></p>
+      </form>
+    </section>
+  </div>
+</body>
+</html>
