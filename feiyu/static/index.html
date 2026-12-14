@@ -26,6 +26,7 @@
       <a class="nav-item" href="#overview" aria-current="location"><span class="nav-icon overview-icon" aria-hidden="true"></span>运行总览</a>
       <a class="nav-item" href="#access"><span class="nav-icon link-icon" aria-hidden="true"></span>QQ 接入</a>
       <a class="nav-item" href="#configuration"><span class="nav-icon settings-icon" aria-hidden="true"></span>模型与消息</a>
+      <a class="nav-item" href="#chat"><span class="nav-icon chat-icon" aria-hidden="true"></span>网页聊天</a>
       <a class="nav-item" href="#activity"><span class="nav-icon logs-icon" aria-hidden="true"></span>运行日志</a>
       <span class="version" id="version" hidden></span>
     </nav>
@@ -57,6 +58,29 @@
             <span class="muted route-detail" id="reply-detail">等待发送回执</span>
           </a>
         </div>
+        <section class="persona" aria-labelledby="persona-title">
+          <div class="persona-head">
+            <span class="persona-face" id="persona-face" aria-hidden="true"><i></i></span>
+            <div>
+              <h2 id="persona-title">肥鱼的状态</h2>
+              <p class="muted" id="persona-mood-label">正在读取状态…</p>
+            </div>
+            <span class="persona-activity" id="persona-activity">—</span>
+          </div>
+          <div class="persona-meters">
+            <div class="meter">
+              <span class="meter-label">情绪</span>
+              <div class="meter-bar" id="mood-meter" role="meter" aria-label="情绪值"
+                   aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <span class="meter-fill" id="mood-fill"></span>
+              </div>
+              <span class="meter-value" id="mood-value">—</span>
+            </div>
+            <div class="persona-stat"><span class="muted">记忆</span><strong id="memory-value">—</strong></div>
+            <div class="persona-stat"><span class="muted">今日互动</span><strong id="today-value">—</strong></div>
+            <div class="persona-stat"><span class="muted">会话</span><strong id="sessions-value">—</strong></div>
+          </div>
+        </section>
         <p class="feedback" id="sync-feedback" role="status" hidden></p>
       </section>
 
@@ -134,6 +158,27 @@
           </form>
         </section>
       </div>
+
+      <section id="chat" class="panel chat-panel" aria-labelledby="chat-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="chat-title">网页聊天</h2>
+            <p class="muted">不接 QQ 也能直接和肥鱼说话，这段对话和 QQ 会话互不影响。</p>
+          </div>
+          <button class="button quiet" type="button" id="chat-reset">清空对话</button>
+        </div>
+        <div class="chat-log" id="chat-log" role="log" aria-live="polite">
+          <p class="chat-empty muted" id="chat-empty">还没有对话。说点什么，看看肥鱼的反应。</p>
+        </div>
+        <form id="chat-form">
+          <label class="visually-hidden" for="chat-message">聊天消息</label>
+          <div class="composer">
+            <input id="chat-message" maxlength="4000" placeholder="和肥鱼说句话…" autocomplete="off" required>
+            <button class="button primary" id="chat-send" type="submit" disabled>发送</button>
+          </div>
+          <p id="chat-feedback" class="feedback" role="status" hidden></p>
+        </form>
+      </section>
 
       <section id="activity" class="panel activity-panel" aria-labelledby="activity-title">
         <div class="panel-heading">

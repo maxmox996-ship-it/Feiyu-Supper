@@ -28,7 +28,8 @@ class Store:
                     id INTEGER PRIMARY KEY,
                     session_key TEXT NOT NULL,
                     question TEXT NOT NULL,
-                    reply TEXT NOT NULL
+                    reply TEXT NOT NULL,
+                    at TEXT
                 );
                 CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, id);
                 CREATE TABLE IF NOT EXISTS activity (
@@ -38,7 +39,15 @@ class Store:
                     level TEXT NOT NULL,
                     detail TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS persona (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    mood INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
+            if "at" not in columns:
+                db.execute("ALTER TABLE turns ADD COLUMN at TEXT")
 
     def load_settings(self) -> Settings:
         with self.connect() as db:
@@ -69,10 +78,11 @@ class Store:
         return messages
 
     def remember(self, session_key: str, question: str, reply: str, limit: int):
+        at = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self.connect() as db:
             db.execute(
-                "INSERT INTO turns (session_key, question, reply) VALUES (?, ?, ?)",
-                (session_key, question, reply),
+                "INSERT INTO turns (session_key, question, reply, at) VALUES (?, ?, ?, ?)",
+                (session_key, question, reply, at),
             )
             db.execute(
                 """DELETE FROM turns WHERE session_key = ? AND id IN (
@@ -80,6 +90,48 @@ class Store:
                        ORDER BY id DESC LIMIT -1 OFFSET ?
                    )""",
                 (session_key, session_key, limit),
+            )
+
+    def recent_turns(self, session_key: str, limit: int) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT question, reply, at FROM turns WHERE session_key = ?
+                   ORDER BY id DESC LIMIT ?""",
+                (session_key, limit),
+            ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def memory_stats(self) -> dict:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS turns, COUNT(DISTINCT session_key) AS sessions FROM turns"
+            ).fetchone()
+        return {"turns": row["turns"], "sessions": row["sessions"]}
+
+    def turns_since(self, since: str) -> int:
+        with self.connect() as db:
+            row = db.execute("SELECT COUNT(*) AS total FROM turns WHERE at >= ?", (since,)).fetchone()
+        return row["total"]
+
+    def last_turn_at(self) -> str | None:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT at FROM turns WHERE at IS NOT NULL ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return row["at"] if row else None
+
+    def persona_state(self) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT mood, updated_at FROM persona WHERE id = 1").fetchone()
+        return dict(row) if row else None
+
+    def save_persona(self, mood: int, updated_at: str):
+        with self.connect() as db:
+            db.execute(
+                """INSERT INTO persona VALUES (1, ?, ?)
+                   ON CONFLICT (id) DO UPDATE SET mood = excluded.mood,
+                                                  updated_at = excluded.updated_at""",
+                (mood, updated_at),
             )
 
     def reset(self, session_key: str):

@@ -172,6 +172,55 @@ time { font-size: 12px; white-space: nowrap; }
 .level[data-level=error] { color: var(--negative); }
 .empty-log { padding: 12px 0 4px; }
 
+/* Persona: mood, memory and activity of the bot itself. */
+.persona {
+  display: grid; gap: 12px; padding: 13px 16px;
+  border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--raised);
+}
+.persona-head { display: flex; align-items: center; gap: 11px; }
+.persona-head h2 { font-size: 15px; }
+.persona-head .muted { font-size: 12px; margin-top: 2px; }
+.persona-face { position: relative; flex: none; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--control); background: var(--surface); transition: border-color .45s ease; }
+.persona-face::before, .persona-face::after { content: ""; position: absolute; top: 10px; width: 3px; height: 3px; border-radius: 50%; background: var(--muted); }
+.persona-face::before { left: 9px; }
+.persona-face::after { right: 9px; }
+.persona-face i { position: absolute; left: 50%; bottom: 8px; width: 9px; height: 4px; transform: translateX(-50%); border-bottom: 1.5px solid var(--muted); border-radius: 0 0 7px 7px; transition: all .45s ease; }
+.persona-face[data-mood=bright] { border-color: var(--positive); }
+.persona-face[data-mood=bright] i { width: 11px; height: 6px; border-color: var(--positive); }
+.persona-face[data-mood=quiet] i { width: 7px; height: 2px; border-radius: 2px; }
+.persona-face[data-mood=tired] i { width: 6px; height: 1px; border-radius: 0; }
+.persona-activity { margin-left: auto; padding: 3px 10px; font-size: 12px; color: var(--muted); white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.persona-activity[data-state=active] { color: var(--positive); border-color: currentColor; }
+.persona-meters { display: grid; grid-template-columns: minmax(150px, 2.2fr) repeat(3, minmax(0, 1fr)); gap: 14px; align-items: center; }
+.meter { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.meter-label, .meter-value { font-size: 12px; color: var(--muted); }
+.meter-value { font-family: var(--mono); }
+.meter-bar { height: 6px; border-radius: 3px; background: var(--active); overflow: hidden; }
+.meter-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .45s ease, background .45s ease; }
+.meter-fill[data-state=low] { background: var(--warning); }
+.persona-stat { display: grid; gap: 1px; }
+.persona-stat .muted { font-size: 12px; }
+.persona-stat strong { font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+/* Web chat: a console-side conversation that never touches the QQ sessions. */
+.chat-icon { width: 16px; height: 12px; border: 1px solid; border-radius: 3px; }
+.chat-icon::after { content: ""; position: absolute; left: 3px; bottom: -3px; width: 4px; height: 4px; background: var(--ground); border-left: 1px solid; border-bottom: 1px solid; transform: skewY(-25deg); }
+.chat-panel { display: flex; flex-direction: column; }
+.chat-panel .panel-heading { align-items: flex-start; }
+.chat-panel .panel-heading p { margin-top: 3px; font-size: 12px; }
+.chat-log {
+  display: grid; gap: 9px; align-content: start; margin-top: 12px; padding: 12px;
+  min-height: 132px; max-height: 320px; overflow-y: auto;
+  border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--raised);
+}
+.chat-empty { padding: 34px 8px; font-size: 13px; text-align: center; }
+.bubble { max-width: min(78%, 620px); padding: 8px 11px; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 10px; }
+.bubble[data-role=user] { justify-self: end; background: var(--text); color: var(--surface); border-bottom-right-radius: 3px; }
+.bubble[data-role=bot] { justify-self: start; background: var(--surface); border: 1px solid var(--border); border-bottom-left-radius: 3px; }
+.bubble.pending { color: var(--muted); font-style: italic; }
+.bubble[data-error=true] { border-color: var(--negative); color: var(--negative); }
+.chat-panel form { margin-top: 10px; }
+
 .auth-shell { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
 .auth-card { width: min(100%, 420px); padding: 30px; border: 1px solid var(--border); border-radius: var(--radius-sheet); background: var(--surface); }
 .auth-card .brand { margin-bottom: 21px; }
@@ -199,6 +248,10 @@ time { font-size: 12px; white-space: nowrap; }
   .nav-item { min-height: 44px; }
   .sheet { padding: 16px; margin: 0; border-width: 1px 0 0; border-radius: 0; gap: 19px; }
   .work-grid { grid-template-columns: minmax(0, 1fr); gap: 19px; }
+  .persona-meters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  .meter { grid-column: 1 / -1; }
+  .chat-log { max-height: 260px; }
+  .bubble { max-width: 88%; }
   .button, select, input:not([type=checkbox]) { min-height: 44px; }
   .page-heading { align-items: flex-start; }
   .route { padding: 0 8px; }

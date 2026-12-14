@@ -1,5 +1,5 @@
 const element = (id) => document.getElementById(id);
-const sources = { onebot: "OneBot", model: "模型", system: "系统" };
+const sources = { onebot: "OneBot", model: "模型", system: "系统", web: "网页" };
 const levels = { info: "信息", warning: "警告", error: "错误" };
 
 let snapshot = null;
@@ -7,6 +7,9 @@ let polling = null;
 let refreshing = false;
 let savedSettings = null;
 let authEpoch = 0;
+let chatLoaded = false;
+let chatLoading = false;
+let chatBusy = false;
 
 async function api(path, { method = "GET", body } = {}) {
   const headers = method === "GET" ? {} : { "X-Feiyu-Request": "1" };
@@ -46,13 +49,20 @@ function showLogin(focus = false) {
   element("trial-result").hidden = true;
   element("trial-empty").hidden = false;
   for (const id of ["trial-question", "trial-reply", "trial-meta"]) element(id).textContent = "";
-  for (const id of ["sync-feedback", "save-feedback", "trial-feedback", "copy-feedback"]) feedback(id);
+  element("chat-log").replaceChildren(element("chat-empty"));
+  element("chat-empty").hidden = false;
+  element("chat-form").reset();
+  chatLoaded = false;
+  chatLoading = false;
+  chatBusy = false;
+  for (const id of ["sync-feedback", "save-feedback", "trial-feedback", "copy-feedback", "chat-feedback"]) feedback(id);
   if (focus) element("login-token").focus();
 }
 
 function showDashboard() {
   element("auth").hidden = true;
   element("shell").hidden = false;
+  if (!chatLoaded && !chatLoading) loadChatHistory();
   if (!polling) polling = setInterval(() => {
     if (!document.hidden) refresh();
   }, 4000);
@@ -62,6 +72,61 @@ function setStep(name, label, detail, state = "") {
   element(`${name}-state`).textContent = label;
   element(`${name}-detail`).textContent = detail;
   element(`${name}-dot`).dataset.state = state;
+}
+
+function renderPersona(persona) {
+  if (!persona) return;
+  const { mood, memory, activity } = persona;
+  const face = element("persona-face");
+  face.dataset.mood = mood.score >= 80 ? "bright" : mood.score >= 60 ? "calm" : mood.score >= 40 ? "quiet" : "tired";
+  element("persona-mood-label").textContent = `${mood.label} · 情绪 ${mood.score}/${mood.max}`;
+  const fill = element("mood-fill");
+  fill.style.width = `${Math.max(0, Math.min(100, mood.score))}%`;
+  fill.dataset.state = mood.score < 40 ? "low" : "";
+  element("mood-meter").setAttribute("aria-valuenow", String(mood.score));
+  element("mood-value").textContent = String(mood.score);
+  element("memory-value").textContent = `${memory.turns} 轮`;
+  element("today-value").textContent = `${memory.today} 次`;
+  element("sessions-value").textContent = `${memory.sessions} 个`;
+  const badge = element("persona-activity");
+  badge.textContent = activity.state;
+  badge.dataset.state = activity.state === "正在聊天" ? "active" : "";
+}
+
+function chatBubble(role, text, { pending = false, error = false } = {}) {
+  const node = document.createElement("p");
+  node.className = pending ? "bubble pending" : "bubble";
+  node.dataset.role = role;
+  if (error) node.dataset.error = "true";
+  node.textContent = text;
+  return node;
+}
+
+function appendChat(role, text, options) {
+  const log = element("chat-log");
+  element("chat-empty").hidden = true;
+  const node = chatBubble(role, text, options);
+  log.append(node);
+  log.scrollTop = log.scrollHeight;
+  return node;
+}
+
+async function loadChatHistory() {
+  chatLoading = true;
+  try {
+    const data = await api("/api/chat");
+    const log = element("chat-log");
+    for (const turn of data.turns) {
+      log.append(chatBubble("user", turn.question), chatBubble("bot", turn.reply));
+    }
+    element("chat-empty").hidden = data.turns.length > 0;
+    log.scrollTop = log.scrollHeight;
+    chatLoaded = true;
+  } catch (error) {
+    if (error.status !== 401) feedback("chat-feedback", "读取历史对话失败，可以直接开始聊天。", true);
+  } finally {
+    chatLoading = false;
+  }
 }
 
 function renderStatus(data) {
@@ -93,6 +158,8 @@ function renderStatus(data) {
   }
   element("key-state").textContent = data.model_key_set ? "API Key 已通过环境变量设置" : "API Key 未设置";
   element("trial-send").disabled = !hasModel || element("trial-form").dataset.busy === "true";
+  element("chat-send").disabled = !hasModel || chatBusy;
+  renderPersona(data.persona);
   element("version").textContent = `v${data.version}`;
   element("version").hidden = false;
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -268,6 +335,46 @@ element("trial-form").addEventListener("submit", async (event) => {
     delete element("trial-form").dataset.busy;
     element("trial-send").disabled = !(savedSettings?.model_base_url && savedSettings.model_name);
     await refresh();
+  }
+});
+
+element("chat-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const prompt = element("chat-message").value.trim();
+  if (!prompt || chatBusy) return;
+  chatBusy = true;
+  element("chat-send").disabled = true;
+  element("chat-message").value = "";
+  appendChat("user", prompt);
+  const pending = appendChat("bot", "肥鱼正在想…", { pending: true });
+  feedback("chat-feedback");
+  try {
+    const result = await api("/api/chat", { method: "POST", body: { prompt } });
+    pending.classList.remove("pending");
+    pending.textContent = result.reply;
+    feedback("chat-feedback", `用时 ${result.elapsed_ms} ms`);
+  } catch (error) {
+    pending.classList.remove("pending");
+    pending.dataset.error = "true";
+    pending.textContent = error.message;
+    if (error.status === 401) await refresh();
+  } finally {
+    chatBusy = false;
+    element("chat-send").disabled = !(savedSettings?.model_base_url && savedSettings.model_name);
+    await refresh();
+  }
+});
+
+element("chat-reset").addEventListener("click", async () => {
+  try {
+    await api("/api/chat/reset", { method: "POST" });
+    element("chat-log").replaceChildren(element("chat-empty"));
+    element("chat-empty").hidden = false;
+    chatLoaded = true;
+    feedback("chat-feedback", "已清空网页对话。");
+    await refresh();
+  } catch (error) {
+    feedback("chat-feedback", error.message, true);
   }
 });
 

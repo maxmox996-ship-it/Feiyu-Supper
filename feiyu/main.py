@@ -15,12 +15,14 @@ from pydantic import BaseModel, Field
 from .config import BOT_NAME, VERSION, WS_PATH, Runtime, Settings
 from .model import ChatModel, ModelError
 from .onebot import MAX_TEXT, OneBot
+from .persona import Persona
 from .store import Store
 
 
 STATIC = Path(__file__).parent / "static"
 COOKIE_NAME = "feiyu_session"
 SESSION_LIFETIME = 12 * 60 * 60
+WEB_SESSION = "web:console"
 
 
 class Login(BaseModel):
@@ -28,6 +30,10 @@ class Login(BaseModel):
 
 
 class Trial(BaseModel):
+    prompt: str = Field(min_length=1, max_length=MAX_TEXT)
+
+
+class Chat(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_TEXT)
 
 
@@ -55,9 +61,11 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
         store.log("system", "info", "肥鱼 Super 服务已启动")
         async with httpx.AsyncClient(transport=model_transport, follow_redirects=False) as client:
             model = ChatModel(client, runtime.model_api_key, runtime.model_timeout)
+            persona = Persona(store)
             app.state.store = store
             app.state.model = model
-            app.state.onebot = OneBot(store, model, runtime.action_timeout)
+            app.state.persona = persona
+            app.state.onebot = OneBot(store, model, runtime.action_timeout, persona)
             app.state.trial = None
             yield
 
@@ -118,15 +126,60 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
     @app.get("/api/overview", dependencies=[Depends(require_admin)])
     async def overview(request: Request):
         store = request.app.state.store
+        connection = request.app.state.onebot.status()
         return JSONResponse({
             "version": VERSION,
-            "connection": request.app.state.onebot.status(),
+            "connection": connection,
             "settings": store.load_settings().model_dump(),
             "model_key_set": bool(runtime.model_api_key),
             "trial": request.app.state.trial,
+            "persona": request.app.state.persona.snapshot(connection["connected"]),
             "events": store.activity(),
             "ws_path": WS_PATH,
         }, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/persona", dependencies=[Depends(require_admin)])
+    async def persona_state(request: Request):
+        connection = request.app.state.onebot.status()
+        return JSONResponse(
+            request.app.state.persona.snapshot(connection["connected"]),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/chat", dependencies=[Depends(require_admin)])
+    async def chat_history(request: Request):
+        store = request.app.state.store
+        settings = store.load_settings()
+        return JSONResponse({
+            "session": WEB_SESSION,
+            "turns": store.recent_turns(WEB_SESSION, settings.history_turns),
+        }, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/chat", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def chat(body: Chat, request: Request):
+        prompt = body.prompt.strip()
+        if not prompt:
+            raise HTTPException(400, "请输入消息")
+        store = request.app.state.store
+        settings = store.load_settings()
+        history = store.history(WEB_SESSION, settings.history_turns)
+        started = time.monotonic()
+        try:
+            reply = await request.app.state.model.reply(settings, prompt, history)
+        except ModelError as exc:
+            store.log("model", "error", f"网页对话失败 · {exc}")
+            raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
+        store.remember(WEB_SESSION, prompt, reply, settings.history_turns)
+        request.app.state.persona.react()
+        store.log("web", "info", "网页对话已回复")
+        return {"reply": reply, "elapsed_ms": round((time.monotonic() - started) * 1000)}
+
+    @app.post("/api/chat/reset", dependencies=[Depends(require_admin), Depends(mutation_header)])
+    async def chat_reset(request: Request):
+        store = request.app.state.store
+        store.reset(WEB_SESSION)
+        store.log("web", "info", "已清空网页对话")
+        return {"ok": True}
 
     @app.put("/api/settings", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def update_settings(body: Settings, request: Request):

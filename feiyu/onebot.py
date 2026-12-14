@@ -2,28 +2,20 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 import json
-import re
 import time
 from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .config import Settings
+from .message import Attachment, account_id, parse_content, render_markers
 from .model import ChatModel, ModelError
+from .persona import Persona
 from .store import Store
 
 
-CQ_CODE = re.compile(r"\[CQ:([a-zA-Z0-9_]+)((?:,[^\]\r\n]*)?)\]")
 MAX_QUEUED = 32
 MAX_TEXT = 4000
-
-
-def account_id(value) -> str | None:
-    if isinstance(value, (int, str)) and not isinstance(value, bool):
-        value = str(value)
-        if 1 <= len(value) <= 20 and value.isascii() and value.isdecimal() and value[0] != "0":
-            return value
-    return None
 
 
 @dataclass(frozen=True)
@@ -34,6 +26,7 @@ class Message:
     message_id: str | None
     text: str
     may_reset: bool
+    attachments: tuple[Attachment, ...] = ()
 
     @property
     def session_key(self):
@@ -41,33 +34,9 @@ class Message:
             return f"{self.bot_id}:group:{self.group_id}"
         return f"{self.bot_id}:private:{self.sender_id}"
 
-
-def extract_text(payload, bot_id: str) -> tuple[str, bool]:
-    parts = []
-    mentioned = False
-    if isinstance(payload, list):
-        for segment in payload:
-            if not isinstance(segment, dict) or not isinstance(segment.get("data"), dict):
-                continue
-            data = segment["data"]
-            if segment.get("type") == "text" and isinstance(data.get("text"), str):
-                parts.append(data["text"])
-            elif segment.get("type") == "at" and account_id(data.get("qq")) == bot_id:
-                mentioned = True
-        return "".join(parts).strip(), mentioned
-
-    if isinstance(payload, str):
-        last = 0
-        for match in CQ_CODE.finditer(payload):
-            parts.append(payload[last:match.start()])
-            fields = dict(part.split("=", 1) for part in match[2].split(",") if "=" in part)
-            if match[1] == "at" and fields.get("qq") == bot_id:
-                mentioned = True
-            last = match.end()
-        parts.append(payload[last:])
-        text = "".join(parts).replace("&#91;", "[").replace("&#93;", "]").replace("&amp;", "&")
-        return text.strip(), mentioned
-    return "", False
+    @property
+    def prompt(self) -> str:
+        return " ".join(part for part in (self.text, render_markers(self.attachments)) if part)
 
 
 def parse_message(event: dict, bot_id: str, settings: Settings) -> Message | None:
@@ -83,13 +52,13 @@ def parse_message(event: dict, bot_id: str, settings: Settings) -> Message | Non
     payload = event.get("message")
     if payload is None:
         payload = event.get("raw_message")
-    text, mentioned = extract_text(payload, bot_id)
-    if not text:
+    parsed = parse_content(payload, bot_id)
+    if not parsed.has_content:
         return None
     group_id = None
     if kind == "group":
         group_id = account_id(event.get("group_id"))
-        if group_id is None or group_id not in settings.group_ids or not mentioned:
+        if group_id is None or group_id not in settings.group_ids or not parsed.mentioned:
             return None
     elif not settings.private_enabled:
         return None
@@ -101,7 +70,8 @@ def parse_message(event: dict, bot_id: str, settings: Settings) -> Message | Non
         message_id = None
     return Message(
         bot_id, sender_id, group_id, str(message_id) if message_id is not None else None,
-        text, not group_id or role in ("owner", "admin"),
+        parsed.text, not group_id or role in ("owner", "admin"),
+        attachments=parsed.attachments,
     )
 
 
@@ -159,10 +129,11 @@ class OneBotConnection:
 
 
 class OneBot:
-    def __init__(self, store: Store, model: ChatModel, timeout: float):
+    def __init__(self, store: Store, model: ChatModel, timeout: float, persona: Persona | None = None):
         self.store = store
         self.model = model
         self.timeout = timeout
+        self.persona = persona
         self.connection: OneBotConnection | None = None
         self.seen = OrderedDict()
         self.last_event_at: float | None = None
@@ -290,12 +261,13 @@ class OneBot:
             await connection.send_text(message, "已清理当前对话。")
             self.store.log("system", "info", "已清理一个 QQ 会话")
             return
-        if len(message.text) > MAX_TEXT:
+        prompt = message.prompt
+        if len(prompt) > MAX_TEXT:
             await connection.send_text(message, f"请将消息缩短到 {MAX_TEXT} 字以内后重试。")
             return
         history = self.store.history(message.session_key, settings.history_turns)
         try:
-            reply = await self.model.reply(settings, message.text, history)
+            reply = await self.model.reply(settings, prompt, history)
         except ModelError as exc:
             self.store.log("model", "error", str(exc))
             await connection.send_text(message, "暂时无法生成回复，请稍后重试。")
@@ -304,5 +276,9 @@ class OneBot:
             suffix = "\n…（回复过长，已截断）"
             reply = reply[:MAX_TEXT - len(suffix)] + suffix
         await connection.send_text(message, reply)
-        self.store.remember(message.session_key, message.text, reply, settings.history_turns)
-        self.store.log("onebot", "info", "已发送群聊回复" if message.group_id else "已发送私聊回复")
+        self.store.remember(message.session_key, prompt, reply, settings.history_turns)
+        if self.persona:
+            self.persona.react()
+        kind = "群聊" if message.group_id else "私聊"
+        extra = "".join(f" · {attachment.label}" for attachment in message.attachments)
+        self.store.log("onebot", "info", f"已发送{kind}回复{extra}")
