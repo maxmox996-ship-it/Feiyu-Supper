@@ -126,6 +126,17 @@
                 <input id="history-turns" type="number" min="1" max="20" required>
               </div>
             </div>
+            <div class="message-fields media-fields">
+              <div class="field">
+                <label for="audio-model">语音转写模型</label>
+                <input id="audio-model" maxlength="100" placeholder="例如 whisper-1，留空关闭语音转写">
+                <span class="muted hint">收到 QQ 语音后先转成文字，再交给模型回答。</span>
+              </div>
+              <div class="field switch-field">
+                <label class="switch-label"><input id="vision-enabled" type="checkbox">图片交给视觉模型理解</label>
+                <span class="muted hint">模型不支持图片时自动回退为 [图片] 标记。</span>
+              </div>
+            </div>
             <div class="form-footer">
               <label class="switch-label"><input id="private-enabled" type="checkbox">启用私聊</label>
               <button type="submit" class="button primary">保存配置</button>
@@ -163,17 +174,21 @@
         <div class="panel-heading">
           <div>
             <h2 id="chat-title">网页聊天</h2>
-            <p class="muted">不接 QQ 也能直接和肥鱼说话，这段对话和 QQ 会话互不影响。</p>
+            <p class="muted">不接 QQ 也能直接和肥鱼说话，支持带图片和语音；这段对话和 QQ 会话互不影响。</p>
           </div>
           <button class="button quiet" type="button" id="chat-reset">清空对话</button>
         </div>
         <div class="chat-log" id="chat-log" role="log" aria-live="polite">
           <p class="chat-empty muted" id="chat-empty">还没有对话。说点什么，看看肥鱼的反应。</p>
         </div>
+        <div class="chat-tray" id="chat-tray" hidden></div>
         <form id="chat-form">
           <label class="visually-hidden" for="chat-message">聊天消息</label>
           <div class="composer">
-            <input id="chat-message" maxlength="4000" placeholder="和肥鱼说句话…" autocomplete="off" required>
+            <input id="chat-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+            <button class="button quiet tool-button" type="button" id="chat-attach" aria-label="添加图片" title="添加图片">图片</button>
+            <button class="button quiet tool-button" type="button" id="chat-mic" aria-label="录制语音" title="录制语音">语音</button>
+            <input id="chat-message" maxlength="4000" placeholder="和肥鱼说句话…" autocomplete="off">
             <button class="button primary" id="chat-send" type="submit" disabled>发送</button>
           </div>
           <p id="chat-feedback" class="feedback" role="status" hidden></p>

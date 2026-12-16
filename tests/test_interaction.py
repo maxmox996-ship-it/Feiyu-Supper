@@ -35,7 +35,7 @@ def image(name="a.jpg"):
 
 
 def face():
-    return {"type": "face", "data": {"id": "14"}}
+    return {"type": "face", "data": {"id": "999"}}
 
 
 def at_bot():

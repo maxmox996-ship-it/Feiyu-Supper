@@ -19,6 +19,7 @@ class Runtime:
     database: Path
     model_timeout: float = 35.0
     action_timeout: float = 10.0
+    media_timeout: float = 10.0
 
     @classmethod
     def from_env(cls):
@@ -50,6 +51,8 @@ class Settings(BaseModel):
     private_enabled: bool = True
     group_ids: list[str] = Field(default_factory=list, max_length=100)
     history_turns: int = Field(default=8, ge=1, le=20)
+    vision_enabled: bool = True
+    audio_model: str = Field(default="", max_length=100)
 
     @field_validator("model_base_url")
     @classmethod
@@ -75,7 +78,7 @@ class Settings(BaseModel):
             raise ValueError("API 地址的端口无效")
         return value
 
-    @field_validator("model_name", "system_prompt")
+    @field_validator("model_name", "system_prompt", "audio_model")
     @classmethod
     def strip_text(cls, value: str) -> str:
         return value.strip()

@@ -8,7 +8,15 @@ from uuid import uuid4
 from fastapi import WebSocket, WebSocketDisconnect
 
 from .config import Settings
-from .message import Attachment, account_id, parse_content, render_markers
+from .media import (
+    MAX_MODEL_IMAGES,
+    MediaError,
+    MediaFetcher,
+    audio_filename,
+    image_part,
+    load_media,
+)
+from .message import Attachment, account_id, parse_content, render_markers, reply_segments
 from .model import ChatModel, ModelError
 from .persona import Persona
 from .store import Store
@@ -93,6 +101,7 @@ class OneBotConnection:
             ("send_group_msg", "group_id", message.group_id) if message.group_id
             else ("send_private_msg", "user_id", message.sender_id)
         )
+        segments = reply_segments(text)
         echo = uuid4().hex
         result = asyncio.get_running_loop().create_future()
         self.pending[echo] = result
@@ -104,7 +113,7 @@ class OneBotConnection:
                     "action": action,
                     "params": {
                         field: int(target),
-                        "message": [{"type": "text", "data": {"text": text}}],
+                        "message": segments,
                     },
                     "echo": echo,
                 })
@@ -129,11 +138,15 @@ class OneBotConnection:
 
 
 class OneBot:
-    def __init__(self, store: Store, model: ChatModel, timeout: float, persona: Persona | None = None):
+    def __init__(
+        self, store: Store, model: ChatModel, timeout: float, persona: Persona | None = None,
+        media: MediaFetcher | None = None,
+    ):
         self.store = store
         self.model = model
         self.timeout = timeout
         self.persona = persona
+        self.media = media
         self.connection: OneBotConnection | None = None
         self.seen = OrderedDict()
         self.last_event_at: float | None = None
@@ -248,6 +261,31 @@ class OneBot:
         except Exception:
             self.store.log("system", "error", "处理 QQ 消息失败，请检查服务和数据目录")
 
+    async def _media(self, message: Message, settings: Settings):
+        parts: list[dict] = []
+        transcript = ""
+        if self.media is None:
+            return parts, transcript
+        if settings.vision_enabled:
+            for attachment in message.attachments:
+                if attachment.kind != "image" or len(parts) >= MAX_MODEL_IMAGES:
+                    continue
+                try:
+                    media = await load_media(self.media, attachment, "image")
+                except MediaError as exc:
+                    self.store.log("onebot", "warning", f"图片未能送入模型：{exc}")
+                    continue
+                parts.append(image_part(media))
+        if settings.audio_model:
+            records = [a for a in message.attachments if a.kind == "record"]
+            if records:
+                try:
+                    media = await load_media(self.media, records[0], "audio")
+                    transcript = await self.model.transcribe(settings, media, audio_filename(media))
+                except (MediaError, ModelError) as exc:
+                    self.store.log("onebot", "warning", f"语音未能转写：{exc}")
+        return parts, transcript
+
     async def handle(self, connection, message, settings):
         if message.text == "/ping":
             await connection.send_text(message, "pong · 肥鱼 Super 在线")
@@ -265,13 +303,21 @@ class OneBot:
         if len(prompt) > MAX_TEXT:
             await connection.send_text(message, f"请将消息缩短到 {MAX_TEXT} 字以内后重试。")
             return
+        parts, transcript = await self._media(message, settings)
+        if transcript:
+            label = f"[语音内容：{transcript}]"
+            prompt = f"{prompt} {label}" if prompt else label
+            if len(prompt) > MAX_TEXT:
+                await connection.send_text(message, f"请将消息缩短到 {MAX_TEXT} 字以内后重试。")
+                return
         history = self.store.history(message.session_key, settings.history_turns)
         try:
-            reply = await self.model.reply(settings, prompt, history)
+            result = await self.model.reply(settings, prompt, history, media=parts or None)
         except ModelError as exc:
             self.store.log("model", "error", str(exc))
             await connection.send_text(message, "暂时无法生成回复，请稍后重试。")
             return
+        reply = result.text
         if len(reply) > MAX_TEXT:
             suffix = "\n…（回复过长，已截断）"
             reply = reply[:MAX_TEXT - len(suffix)] + suffix
@@ -279,6 +325,16 @@ class OneBot:
         self.store.remember(message.session_key, prompt, reply, settings.history_turns)
         if self.persona:
             self.persona.react()
+        if result.fallback:
+            self.store.log("model", "warning", "模型不支持图片输入，已回退为文字标记")
+        modalities = []
+        if result.media_used:
+            modalities.append("图片理解")
+        if transcript:
+            modalities.append("语音转写")
+        if modalities:
+            extra = "".join(f" · {item}" for item in modalities)
+        else:
+            extra = "".join(f" · {attachment.label}" for attachment in message.attachments)
         kind = "群聊" if message.group_id else "私聊"
-        extra = "".join(f" · {attachment.label}" for attachment in message.attachments)
         self.store.log("onebot", "info", f"已发送{kind}回复{extra}")

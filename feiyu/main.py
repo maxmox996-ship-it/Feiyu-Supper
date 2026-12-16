@@ -13,6 +13,14 @@ import httpx
 from pydantic import BaseModel, Field
 
 from .config import BOT_NAME, VERSION, WS_PATH, Runtime, Settings
+from .media import (
+    MAX_WEB_IMAGES,
+    MediaError,
+    MediaFetcher,
+    audio_filename,
+    decode_data_url,
+    image_part,
+)
 from .model import ChatModel, ModelError
 from .onebot import MAX_TEXT, OneBot
 from .persona import Persona
@@ -34,7 +42,9 @@ class Trial(BaseModel):
 
 
 class Chat(BaseModel):
-    prompt: str = Field(min_length=1, max_length=MAX_TEXT)
+    prompt: str = Field(default="", max_length=MAX_TEXT)
+    images: list[str] = Field(default_factory=list, max_length=MAX_WEB_IMAGES)
+    audio: str | None = None
 
 
 def matches(received: str, expected: str) -> bool:
@@ -50,7 +60,7 @@ def mutation_header(request: Request):
         raise HTTPException(403, "请从控制台发起操作")
 
 
-def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
+def create_app(runtime: Runtime | None = None, model_transport=None, media_transport=None) -> FastAPI:
     runtime = runtime or Runtime.from_env()
 
     @asynccontextmanager
@@ -59,13 +69,16 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
         store = Store(runtime.database)
         store.initialize()
         store.log("system", "info", "肥鱼 Super 服务已启动")
-        async with httpx.AsyncClient(transport=model_transport, follow_redirects=False) as client:
+        async with httpx.AsyncClient(transport=model_transport, follow_redirects=False) as client, \
+                httpx.AsyncClient(transport=media_transport, follow_redirects=True) as media_client:
             model = ChatModel(client, runtime.model_api_key, runtime.model_timeout)
             persona = Persona(store)
+            media = MediaFetcher(media_client, runtime.media_timeout)
             app.state.store = store
             app.state.model = model
             app.state.persona = persona
-            app.state.onebot = OneBot(store, model, runtime.action_timeout, persona)
+            app.state.media = media
+            app.state.onebot = OneBot(store, model, runtime.action_timeout, persona, media)
             app.state.trial = None
             yield
 
@@ -81,7 +94,7 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
         labels = {
             "model_base_url": "模型 API 地址", "model_name": "模型名称",
             "system_prompt": "系统提示词", "history_turns": "保留轮数",
-            "group_ids": "群号", "prompt": "试聊消息",
+            "group_ids": "群号", "prompt": "试聊消息", "audio_model": "语音转写模型",
         }
         message = first.get("msg", "").removeprefix("Value error, ")
         detail = f"{labels[field]}：{message}" if field in labels else "提交的数据格式无效"
@@ -158,21 +171,61 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
     @app.post("/api/chat", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def chat(body: Chat, request: Request):
         prompt = body.prompt.strip()
-        if not prompt:
+        if not prompt and not body.images and body.audio is None:
             raise HTTPException(400, "请输入消息")
         store = request.app.state.store
         settings = store.load_settings()
+        parts = []
+        markers = []
+        for image in body.images:
+            try:
+                media = decode_data_url(image, "image")
+            except MediaError as exc:
+                raise HTTPException(400, f"图片无效：{exc}") from None
+            if settings.vision_enabled:
+                parts.append(image_part(media))
+            markers.append("[图片]")
+        transcript = ""
+        if body.audio is not None:
+            try:
+                audio = decode_data_url(body.audio, "audio")
+            except MediaError as exc:
+                raise HTTPException(400, f"语音无效：{exc}") from None
+            if not settings.audio_model:
+                raise HTTPException(400, "请先在「模型与消息」中填写语音转写模型")
+            try:
+                transcript = await request.app.state.model.transcribe(settings, audio, audio_filename(audio))
+            except ModelError as exc:
+                store.log("model", "error", f"网页语音转写失败 · {exc}")
+                raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
+            markers.append(f"[语音内容：{transcript}]")
+        display = " ".join(part for part in (prompt, *markers) if part)
+        if len(display) > MAX_TEXT:
+            raise HTTPException(400, f"消息与附件说明请控制在 {MAX_TEXT} 字以内")
         history = store.history(WEB_SESSION, settings.history_turns)
         started = time.monotonic()
         try:
-            reply = await request.app.state.model.reply(settings, prompt, history)
+            result = await request.app.state.model.reply(settings, display, history, media=parts or None)
         except ModelError as exc:
             store.log("model", "error", f"网页对话失败 · {exc}")
             raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
-        store.remember(WEB_SESSION, prompt, reply, settings.history_turns)
+        store.remember(WEB_SESSION, display, result.text, settings.history_turns)
         request.app.state.persona.react()
-        store.log("web", "info", "网页对话已回复")
-        return {"reply": reply, "elapsed_ms": round((time.monotonic() - started) * 1000)}
+        if result.fallback:
+            store.log("model", "warning", "模型不支持图片输入，已回退为文字标记")
+        detail = "网页对话已回复"
+        if result.media_used:
+            detail += " · 图片理解"
+        if transcript:
+            detail += " · 语音转写"
+        store.log("web", "info", detail)
+        return {
+            "reply": result.text,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+            "multimodal": result.media_used,
+            "fallback": result.fallback,
+            "transcript": transcript,
+        }
 
     @app.post("/api/chat/reset", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def chat_reset(request: Request):
@@ -204,12 +257,13 @@ def create_app(runtime: Runtime | None = None, model_transport=None) -> FastAPI:
         settings = store.load_settings()
         started = time.monotonic()
         try:
-            reply = await request.app.state.model.reply(settings, prompt)
+            result = await request.app.state.model.reply(settings, prompt)
         except ModelError as exc:
             store.log("model", "error", f"试聊失败 · {exc}")
             if settings == store.load_settings():
                 request.app.state.trial = {"ok": False, "detail": str(exc)}
             raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
+        reply = result.text
         elapsed_ms = round((time.monotonic() - started) * 1000)
         result = {
             "ok": True,

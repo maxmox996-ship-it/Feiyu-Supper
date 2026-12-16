@@ -10,6 +10,16 @@ let authEpoch = 0;
 let chatLoaded = false;
 let chatLoading = false;
 let chatBusy = false;
+const MAX_CHAT_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+let pendingImages = [];
+let pendingAudio = null;
+let recorder = null;
+let recordStream = null;
+let recordTimer = null;
+let recordStartedAt = 0;
+let discardRecording = false;
 
 async function api(path, { method = "GET", body } = {}) {
   const headers = method === "GET" ? {} : { "X-Feiyu-Request": "1" };
@@ -51,6 +61,8 @@ function showLogin(focus = false) {
   for (const id of ["trial-question", "trial-reply", "trial-meta"]) element(id).textContent = "";
   element("chat-log").replaceChildren(element("chat-empty"));
   element("chat-empty").hidden = false;
+  stopRecording(true);
+  clearAttachments();
   element("chat-form").reset();
   chatLoaded = false;
   chatLoading = false;
@@ -93,13 +105,174 @@ function renderPersona(persona) {
   badge.dataset.state = activity.state === "正在聊天" ? "active" : "";
 }
 
-function chatBubble(role, text, { pending = false, error = false } = {}) {
-  const node = document.createElement("p");
+function fillBubbleText(node, text) {
+  node.replaceChildren();
+  const pattern = /\[表情[:：]([^\[\]\r\n]{1,8})\]/g;
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > last) node.append(document.createTextNode(text.slice(last, match.index)));
+    const tag = document.createElement("span");
+    tag.className = "face-tag";
+    tag.textContent = match[1];
+    node.append(tag);
+    last = match.index + match[0].length;
+  }
+  if (last < text.length) node.append(document.createTextNode(text.slice(last)));
+}
+
+function chatBubble(role, text, { pending = false, error = false, images = [] } = {}) {
+  const node = document.createElement("div");
   node.className = pending ? "bubble pending" : "bubble";
   node.dataset.role = role;
   if (error) node.dataset.error = "true";
-  node.textContent = text;
+  if (images.length) {
+    const gallery = document.createElement("div");
+    gallery.className = "bubble-images";
+    for (const src of images) {
+      const picture = document.createElement("img");
+      picture.src = src;
+      picture.alt = "图片";
+      gallery.append(picture);
+    }
+    node.append(gallery);
+  }
+  if (text) {
+    const body = document.createElement("span");
+    if (pending || error) body.textContent = text;
+    else fillBubbleText(body, text);
+    node.append(body);
+  }
   return node;
+}
+
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("读取文件失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function formatDuration(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function renderTray() {
+  const tray = element("chat-tray");
+  const items = [];
+  pendingImages.forEach((image, index) => {
+    const item = document.createElement("div");
+    item.className = "tray-item";
+    const preview = document.createElement("img");
+    preview.src = image.dataUrl;
+    preview.alt = image.name || "图片";
+    item.append(preview);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `移除图片 ${image.name || index + 1}`);
+    remove.textContent = "×";
+    remove.addEventListener("click", () => { pendingImages.splice(index, 1); renderTray(); });
+    item.append(remove);
+    items.push(item);
+  });
+  if (pendingAudio) {
+    const item = document.createElement("div");
+    item.className = "tray-item audio-item";
+    item.textContent = `语音 ${formatDuration(pendingAudio.seconds)}`;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "移除语音");
+    remove.textContent = "×";
+    remove.addEventListener("click", () => { pendingAudio = null; renderTray(); });
+    item.append(remove);
+    items.push(item);
+  }
+  tray.replaceChildren(...items);
+  tray.hidden = items.length === 0;
+}
+
+function clearAttachments() {
+  pendingImages = [];
+  pendingAudio = null;
+  element("chat-file").value = "";
+  renderTray();
+}
+
+function setRecordingUI(active) {
+  const mic = element("chat-mic");
+  if (active) mic.dataset.recording = "true";
+  else delete mic.dataset.recording;
+  mic.textContent = active ? "停止" : "语音";
+  mic.setAttribute("aria-label", active ? "停止录音" : "录制语音");
+  mic.title = active ? "点击停止录音" : "录制语音";
+}
+
+function stopRecording(discard = false) {
+  discardRecording = discard;
+  clearInterval(recordTimer);
+  recordTimer = null;
+  if (recorder && recorder.state !== "inactive") recorder.stop();
+}
+
+async function startRecording() {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    feedback("chat-feedback", "当前浏览器不支持录音，请换用新版 Chrome 或 Edge。", true);
+    return;
+  }
+  try {
+    recordStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    feedback("chat-feedback", "无法使用麦克风，请检查浏览器录音权限。", true);
+    return;
+  }
+  const preferred = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+  const mimeType = preferred.find((type) => MediaRecorder.isTypeSupported?.(type));
+  try {
+    recorder = mimeType ? new MediaRecorder(recordStream, { mimeType }) : new MediaRecorder(recordStream);
+  } catch {
+    recordStream.getTracks().forEach((track) => track.stop());
+    recordStream = null;
+    feedback("chat-feedback", "无法开始录音，请重试。", true);
+    return;
+  }
+  const chunks = [];
+  discardRecording = false;
+  recordStartedAt = Date.now();
+  recorder.addEventListener("dataavailable", (event) => {
+    if (event.data?.size) chunks.push(event.data);
+  });
+  recorder.addEventListener("stop", async () => {
+    const duration = (Date.now() - recordStartedAt) / 1000;
+    recordStream?.getTracks().forEach((track) => track.stop());
+    recordStream = null;
+    recorder = null;
+    clearInterval(recordTimer);
+    recordTimer = null;
+    setRecordingUI(false);
+    if (discardRecording || !chunks.length) return;
+    const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+    if (blob.size > MAX_AUDIO_BYTES) {
+      feedback("chat-feedback", "语音太长或太大，请控制在 10 MB 以内。", true);
+      return;
+    }
+    try {
+      pendingAudio = { dataUrl: await readFileAsDataURL(blob), seconds: duration };
+      renderTray();
+      feedback("chat-feedback", `已录制语音 ${formatDuration(duration)}，点击发送。`);
+    } catch {
+      feedback("chat-feedback", "保存录音失败，请重试。", true);
+    }
+  });
+  recorder.start();
+  setRecordingUI(true);
+  feedback("chat-feedback", "录音中… 点击「停止」结束。");
+  const tick = () => {
+    element("chat-mic").textContent = `停止 ${formatDuration((Date.now() - recordStartedAt) / 1000)}`;
+  };
+  tick();
+  recordTimer = setInterval(tick, 500);
 }
 
 function appendChat(role, text, options) {
@@ -159,6 +332,15 @@ function renderStatus(data) {
   element("key-state").textContent = data.model_key_set ? "API Key 已通过环境变量设置" : "API Key 未设置";
   element("trial-send").disabled = !hasModel || element("trial-form").dataset.busy === "true";
   element("chat-send").disabled = !hasModel || chatBusy;
+  element("chat-attach").disabled = chatBusy;
+  const mic = element("chat-mic");
+  mic.disabled = !settings.audio_model || chatBusy;
+  if (!recorder || recorder.state !== "recording") {
+    mic.textContent = "语音";
+    delete mic.dataset.recording;
+    mic.setAttribute("aria-label", "录制语音");
+    mic.title = settings.audio_model ? "录制语音" : "请先在「模型与消息」填写语音转写模型";
+  }
   renderPersona(data.persona);
   element("version").textContent = `v${data.version}`;
   element("version").hidden = false;
@@ -174,6 +356,8 @@ function renderSettings(settings) {
   element("groups").value = settings.group_ids.join(", ");
   element("history-turns").value = settings.history_turns;
   element("private-enabled").checked = settings.private_enabled;
+  element("vision-enabled").checked = settings.vision_enabled !== false;
+  element("audio-model").value = settings.audio_model || "";
   savedSettings = settings;
 }
 
@@ -297,6 +481,8 @@ element("settings-form").addEventListener("submit", async (event) => {
     group_ids: [...new Set(groups)],
     history_turns: element("history-turns").valueAsNumber,
     private_enabled: element("private-enabled").checked,
+    vision_enabled: element("vision-enabled").checked,
+    audio_model: element("audio-model").value,
   };
   try {
     const settings = await api("/api/settings", { method: "PUT", body });
@@ -340,33 +526,102 @@ element("trial-form").addEventListener("submit", async (event) => {
 
 element("chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (chatBusy) return;
+  if (recorder && recorder.state === "recording") {
+    feedback("chat-feedback", "请先点击「停止」结束录音，再发送。", true);
+    return;
+  }
   const prompt = element("chat-message").value.trim();
-  if (!prompt || chatBusy) return;
+  const images = pendingImages.map((image) => image.dataUrl);
+  const audio = pendingAudio ? pendingAudio.dataUrl : null;
+  const audioSeconds = pendingAudio ? pendingAudio.seconds : 0;
+  if (!prompt && !images.length && !audio) return;
   chatBusy = true;
   element("chat-send").disabled = true;
+  element("chat-attach").disabled = true;
   element("chat-message").value = "";
-  appendChat("user", prompt);
+  clearAttachments();
+  const body = { prompt };
+  if (images.length) body.images = images;
+  if (audio) body.audio = audio;
+  const userText = prompt || (audio ? `语音 ${formatDuration(audioSeconds)}` : "");
+  const userNode = appendChat("user", userText, { images });
   const pending = appendChat("bot", "肥鱼正在想…", { pending: true });
   feedback("chat-feedback");
   try {
-    const result = await api("/api/chat", { method: "POST", body: { prompt } });
+    const result = await api("/api/chat", { method: "POST", body });
     pending.classList.remove("pending");
-    pending.textContent = result.reply;
-    feedback("chat-feedback", `用时 ${result.elapsed_ms} ms`);
+    pending.replaceChildren();
+    const replyBody = document.createElement("span");
+    fillBubbleText(replyBody, result.reply);
+    pending.append(replyBody);
+    if (audio && result.transcript) {
+      const note = document.createElement("span");
+      note.className = "bubble-note";
+      note.textContent = `语音转写：${result.transcript}`;
+      userNode.append(note);
+      element("chat-log").scrollTop = element("chat-log").scrollHeight;
+    }
+    const notes = [`用时 ${result.elapsed_ms} ms`];
+    if (result.multimodal) notes.push("图片已送入模型");
+    else if (result.fallback) notes.push("模型不支持图片，已回退为文字标记");
+    if (audio && result.transcript) notes.push("语音已转写");
+    feedback("chat-feedback", notes.join(" · "));
   } catch (error) {
     pending.classList.remove("pending");
     pending.dataset.error = "true";
-    pending.textContent = error.message;
+    pending.replaceChildren();
+    const errorBody = document.createElement("span");
+    errorBody.textContent = error.message;
+    pending.append(errorBody);
     if (error.status === 401) await refresh();
   } finally {
     chatBusy = false;
     element("chat-send").disabled = !(savedSettings?.model_base_url && savedSettings.model_name);
+    element("chat-attach").disabled = false;
     await refresh();
   }
 });
 
+element("chat-attach").addEventListener("click", () => element("chat-file").click());
+
+element("chat-file").addEventListener("change", async (event) => {
+  const files = [...event.target.files];
+  element("chat-file").value = "";
+  if (!files.length) return;
+  feedback("chat-feedback");
+  const accepted = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+  for (const file of files) {
+    if (pendingImages.length >= MAX_CHAT_IMAGES) {
+      feedback("chat-feedback", `一次最多发送 ${MAX_CHAT_IMAGES} 张图片。`, true);
+      break;
+    }
+    if (!accepted.includes(file.type)) {
+      feedback("chat-feedback", "仅支持 JPG、PNG、WebP、GIF 图片。", true);
+      continue;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      feedback("chat-feedback", "单张图片不能超过 5 MB。", true);
+      continue;
+    }
+    try {
+      pendingImages.push({ dataUrl: await readFileAsDataURL(file), name: file.name });
+    } catch {
+      feedback("chat-feedback", "读取图片失败，请重试。", true);
+    }
+  }
+  renderTray();
+});
+
+element("chat-mic").addEventListener("click", () => {
+  if (recorder && recorder.state === "recording") stopRecording();
+  else if (!element("chat-mic").disabled) startRecording();
+});
+
 element("chat-reset").addEventListener("click", async () => {
   try {
+    stopRecording(true);
+    clearAttachments();
     await api("/api/chat/reset", { method: "POST" });
     element("chat-log").replaceChildren(element("chat-empty"));
     element("chat-empty").hidden = false;
