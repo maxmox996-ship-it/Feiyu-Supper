@@ -27,6 +27,7 @@
       <a class="nav-item" href="#access"><span class="nav-icon link-icon" aria-hidden="true"></span>QQ 接入</a>
       <a class="nav-item" href="#configuration"><span class="nav-icon settings-icon" aria-hidden="true"></span>模型与消息</a>
       <a class="nav-item" href="#chat"><span class="nav-icon chat-icon" aria-hidden="true"></span>网页聊天</a>
+      <a class="nav-item" href="#platforms"><span class="nav-icon platform-icon" aria-hidden="true"></span>平台接入</a>
       <a class="nav-item" href="#activity"><span class="nav-icon logs-icon" aria-hidden="true"></span>运行日志</a>
       <span class="version" id="version" hidden></span>
     </nav>
@@ -218,6 +219,31 @@
           </div>
           <p id="chat-feedback" class="feedback" role="status" hidden></p>
         </form>
+      </section>
+
+      <section id="platforms" class="panel platform-panel" aria-labelledby="platforms-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="platforms-title">平台接入</h2>
+            <p class="muted">QQ、网页聊天和外部系统共用同一套对话记忆和情绪；状态变化会通过实时通道推送到当前页面。</p>
+          </div>
+          <span class="stream-state" id="stream-state" data-state="connecting">正在连接</span>
+        </div>
+        <ul class="channel-list" id="channel-list" aria-label="已接入的平台渠道"></ul>
+        <div class="api-box">
+          <div class="api-row">
+            <span class="api-label">开放接口地址</span>
+            <code id="api-base">—</code>
+          </div>
+          <p class="muted hint" id="api-hint">正在读取…</p>
+          <div class="api-endpoints">
+            <span><code>POST /api/v1/messages</code> 发送消息并同步取回回复</span>
+            <span><code>GET /api/v1/stream</code> 实时事件流（SSE）</span>
+            <span><code>GET /api/v1/meta</code> 能力与状态</span>
+            <span><code>GET /api/v1/sessions</code> 会话列表</span>
+            <span><code>POST /api/v1/sessions/reset</code> 清理会话</span>
+          </div>
+        </div>
       </section>
 
       <section id="activity" class="panel activity-panel" aria-labelledby="activity-title">

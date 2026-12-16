@@ -20,12 +20,13 @@ else:
         file.write(
             f"FEIYU_ADMIN_TOKEN={token_urlsafe(24)}\n"
             f"FEIYU_ONEBOT_TOKEN={token_urlsafe(24)}\n"
+            f"FEIYU_API_TOKEN={token_urlsafe(24)}\n"
             "FEIYU_MODEL_API_KEY=\n"
         )
 PY
 ```
 
-如模型服务需要密钥，在 `.env` 中填写 `FEIYU_MODEL_API_KEY`。两个 Token 分别用于控制台登录和 NapCat 连接。
+如模型服务需要密钥，在 `.env` 中填写 `FEIYU_MODEL_API_KEY`。`FEIYU_ADMIN_TOKEN` 用于控制台登录，`FEIYU_ONEBOT_TOKEN` 用于协议端连接，`FEIYU_API_TOKEN`（可选）用于开启开放接口；三枚 Token 都至少 16 位 ASCII 字符且互不相同，`FEIYU_API_TOKEN` 留空时开放接口返回 503。
 
 使用 Docker Compose 启动：
 
@@ -74,6 +75,26 @@ python3.12 -m venv .venv
 - 表情与表情包：QQ 系统表情会按 ID 映射成中文名，例如 `[表情:微笑]`；表情包尽量带上摘要，例如 `[表情包:狗头]`。图片、语音、视频、文件会转成 `[图片]`、`[语音×2]` 这类标记，附件说明写入上下文，历史记录不会保存原始附件数据。
 - 模型回复里可以出现 `[表情:微笑]`、`[表情:呲牙]` 这类标记（模型提示词里会自动附上一句使用提示），发送到 QQ 时会转换成真正的 QQ 表情消息段；不认识的标记按普通文字保留。
 - 相关接口：`GET /api/chat`、`POST /api/chat`（`prompt` 可为空，可附带 `images` 数据 URL 数组与 `audio` 数据 URL）、`POST /api/chat/reset`、`GET /api/persona`。
+
+## 平台接入、开放接口与实时通道
+
+QQ、网页聊天和外部系统共用同一套对话引擎（`feiyu/conversation.py`）：同样的历史记忆、情绪与熟悉度，只是会话按来源隔离。控制台「平台接入」会列出每个渠道的连接状态、能力标签和接口地址。
+
+**多平台 HTTP 接入**（需先配置 `FEIYU_API_TOKEN` 并重启）：
+
+```sh
+curl -X POST http://127.0.0.1:8000/api/v1/messages \
+  -H "Authorization: Bearer $FEIYU_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"platform": "dingtalk", "user_id": "alice", "text": "你好"}'
+```
+
+- 字段：`platform`（平台标签，1–24 位小写字母/数字/`-`/`_`，默认 `generic`）、`user_id`、`group_id`、`session_id`（至少提供其中一个身份字段）、`text`、`images`（最多 4 个图片，支持 `data:image/...;base64,...` 或 http(s) 地址）、`audio`（音频 data URL 或 http(s) 地址，需要已配置语音转写模型）。文本上限 4000 字。
+- 会话标识：群聊 `api:<platform>:group:<group_id>`（同群共享上下文），私聊 `api:<platform>:private:<session_id 或 user_id>`；同一用户在不同平台、不同群互不串话。
+- 返回：`reply`、`session`、`platform`、`elapsed_ms`、`multimodal`、`fallback`、`transcript`、`mood`、`mood_label`。模型未配置统一返回 400，模型调用失败返回 502。
+- 其他接口（同样使用 `Authorization: Bearer <FEIYU_API_TOKEN>`）：`GET /api/v1/meta`（能力与渠道状态）、`GET /api/v1/persona`（完整角色状态）、`GET /api/v1/sessions?limit=50`（会话列表，含平台/范围/轮数）、`POST /api/v1/sessions/reset`（`{"session": "..."}` 清空指定会话）、`GET /api/v1/events?limit=20`（最近的运行日志）。
+
+**实时通信**：`GET /api/v1/stream` 是 Server-Sent Events 长连接，可用控制台登录 Cookie 或开放接口 Bearer Token 鉴权。连接后先收到 `event: ready`，之后每次状态变化（新消息、日志、情绪、设置）推送一条 `event: update`，空闲时每 15 秒发送 keepalive 注释。控制台用 EventSource 实时刷新界面，断线时自动回退为 30 秒轮询，并在「平台接入」右上角显示当前状态。
 
 ## 验证
 

@@ -5,25 +5,21 @@ import hmac
 from pathlib import Path
 import time
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import BOT_NAME, VERSION, WS_PATH, Runtime, Settings
-from .media import (
-    MAX_WEB_IMAGES,
-    MediaError,
-    MediaFetcher,
-    audio_filename,
-    decode_data_url,
-    image_part,
-)
+from .conversation import Conversation, InputError
+from .events import EventHub, event_stream
+from .media import MAX_WEB_IMAGES, MediaFetcher
 from .model import ChatModel, ModelError
 from .onebot import MAX_TEXT, OneBot
 from .persona import Persona
+from .platforms import api_session_key, channel_catalog, describe_session, platform_label, valid_identifier
 from .store import Store
 
 
@@ -47,6 +43,36 @@ class Chat(BaseModel):
     audio: str | None = None
 
 
+class ApiMessage(BaseModel):
+    platform: str = Field(default="generic", max_length=24)
+    session_id: str | None = Field(default=None, max_length=64)
+    user_id: str | None = Field(default=None, max_length=64)
+    group_id: str | None = Field(default=None, max_length=64)
+    text: str = Field(default="", max_length=MAX_TEXT)
+    images: list[str] = Field(default_factory=list, max_length=MAX_WEB_IMAGES)
+    audio: str | None = None
+
+    @field_validator("platform")
+    @classmethod
+    def check_platform(cls, value: str) -> str:
+        return platform_label(value)
+
+    @field_validator("session_id", "user_id", "group_id")
+    @classmethod
+    def check_identity(cls, value: str | None) -> str | None:
+        return valid_identifier(value)
+
+    @model_validator(mode="after")
+    def require_identity(self):
+        if not (self.session_id or self.user_id or self.group_id):
+            raise ValueError("请提供 session_id、user_id 或 group_id 以区分会话")
+        return self
+
+
+class SessionReset(BaseModel):
+    session: str = Field(min_length=1, max_length=200)
+
+
 def matches(received: str, expected: str) -> bool:
     return hmac.compare_digest(received.encode(), expected.encode())
 
@@ -66,7 +92,8 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         runtime.validate()
-        store = Store(runtime.database)
+        hub = EventHub()
+        store = Store(runtime.database, notify=hub.notify)
         store.initialize()
         store.log("system", "info", "肥鱼 Super 服务已启动")
         async with httpx.AsyncClient(transport=model_transport, follow_redirects=False) as client, \
@@ -74,10 +101,13 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             model = ChatModel(client, runtime.model_api_key, runtime.model_timeout)
             persona = Persona(store)
             media = MediaFetcher(media_client, runtime.media_timeout)
+            conversation = Conversation(store, model, persona, media)
+            app.state.hub = hub
             app.state.store = store
             app.state.model = model
             app.state.persona = persona
             app.state.media = media
+            app.state.conversation = conversation
             app.state.onebot = OneBot(store, model, runtime.action_timeout, persona, media)
             app.state.trial = None
             yield
@@ -95,21 +125,39 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             "model_base_url": "模型 API 地址", "model_name": "模型名称",
             "system_prompt": "系统提示词", "history_turns": "保留轮数",
             "group_ids": "群号", "prompt": "试聊消息", "audio_model": "语音转写模型",
+            "platform": "平台标识", "session_id": "会话标识", "user_id": "用户标识",
+            "group_id": "群标识", "text": "消息内容", "images": "图片", "audio": "语音",
+            "session": "会话标识",
         }
         message = first.get("msg", "").removeprefix("Value error, ")
-        detail = f"{labels[field]}：{message}" if field in labels else "提交的数据格式无效"
+        if field in labels:
+            detail = f"{labels[field]}：{message}"
+        elif not field and first.get("type") == "value_error" and message:
+            detail = message
+        else:
+            detail = "提交的数据格式无效"
         return JSONResponse({"detail": detail}, status_code=422)
 
-    def require_admin(request: Request):
+    def admin_cookie_valid(request: Request) -> bool:
         cookie = request.cookies.get(COOKIE_NAME, "")
         expires, separator, signature = cookie.partition(".")
-        if (
+        return bool(
             separator and expires.isascii() and expires.isdecimal() and len(expires) <= 12
             and int(expires) > time.time()
             and matches(signature, session_signature(runtime.admin_token, expires))
-        ):
+        )
+
+    def require_admin(request: Request):
+        if admin_cookie_valid(request):
             return
         raise HTTPException(401, "请输入管理 Token")
+
+    def require_api(request: Request):
+        if not runtime.api_token:
+            raise HTTPException(503, "开放接口未启用，请在环境变量设置 FEIYU_API_TOKEN 后重启服务")
+        scheme, separator, token = request.headers.get("authorization", "").partition(" ")
+        if not separator or scheme.lower() != "bearer" or not matches(token, runtime.api_token):
+            raise HTTPException(401, "开放接口 Token 无效", headers={"WWW-Authenticate": "Bearer"})
 
     @app.get("/", include_in_schema=False)
     async def dashboard():
@@ -140,6 +188,7 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
     async def overview(request: Request):
         store = request.app.state.store
         connection = request.app.state.onebot.status()
+        hub = request.app.state.hub
         return JSONResponse({
             "version": VERSION,
             "connection": connection,
@@ -149,6 +198,11 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             "persona": request.app.state.persona.snapshot(connection["connected"]),
             "events": store.activity(),
             "ws_path": WS_PATH,
+            "api_enabled": bool(runtime.api_token),
+            "channels": channel_catalog(
+                qq=connection, api_enabled=bool(runtime.api_token), web_session=WEB_SESSION,
+            ),
+            "realtime": {"listeners": hub.listeners, "revision": hub.revision},
         }, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/persona", dependencies=[Depends(require_admin)])
@@ -170,61 +224,23 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
 
     @app.post("/api/chat", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def chat(body: Chat, request: Request):
-        prompt = body.prompt.strip()
-        if not prompt and not body.images and body.audio is None:
-            raise HTTPException(400, "请输入消息")
         store = request.app.state.store
         settings = store.load_settings()
-        parts = []
-        markers = []
-        for image in body.images:
-            try:
-                media = decode_data_url(image, "image")
-            except MediaError as exc:
-                raise HTTPException(400, f"图片无效：{exc}") from None
-            if settings.vision_enabled:
-                parts.append(image_part(media))
-            markers.append("[图片]")
-        transcript = ""
-        if body.audio is not None:
-            try:
-                audio = decode_data_url(body.audio, "audio")
-            except MediaError as exc:
-                raise HTTPException(400, f"语音无效：{exc}") from None
-            if not settings.audio_model:
-                raise HTTPException(400, "请先在「模型与消息」中填写语音转写模型")
-            try:
-                transcript = await request.app.state.model.transcribe(settings, audio, audio_filename(audio))
-            except ModelError as exc:
-                store.log("model", "error", f"网页语音转写失败 · {exc}")
-                raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
-            markers.append(f"[语音内容：{transcript}]")
-        display = " ".join(part for part in (prompt, *markers) if part)
-        if len(display) > MAX_TEXT:
-            raise HTTPException(400, f"消息与附件说明请控制在 {MAX_TEXT} 字以内")
-        history = store.history(WEB_SESSION, settings.history_turns)
-        started = time.monotonic()
         try:
-            result = await request.app.state.model.reply(settings, display, history, media=parts or None)
+            result = await request.app.state.conversation.send(
+                WEB_SESSION, body.prompt, images=body.images, audio=body.audio,
+                settings=settings, reason="网页聊天", source="web", label="网页对话",
+            )
+        except InputError as exc:
+            raise HTTPException(400, str(exc)) from None
         except ModelError as exc:
-            store.log("model", "error", f"网页对话失败 · {exc}")
             raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
-        store.remember(WEB_SESSION, display, result.text, settings.history_turns)
-        request.app.state.persona.react(reason="网页聊天")
-        if result.fallback:
-            store.log("model", "warning", "模型不支持图片输入，已回退为文字标记")
-        detail = "网页对话已回复"
-        if result.media_used:
-            detail += " · 图片理解"
-        if transcript:
-            detail += " · 语音转写"
-        store.log("web", "info", detail)
         return {
             "reply": result.text,
-            "elapsed_ms": round((time.monotonic() - started) * 1000),
-            "multimodal": result.media_used,
+            "elapsed_ms": result.elapsed_ms,
+            "multimodal": result.multimodal,
             "fallback": result.fallback,
-            "transcript": transcript,
+            "transcript": result.transcript,
         }
 
     @app.post("/api/chat/reset", dependencies=[Depends(require_admin), Depends(mutation_header)])
@@ -233,6 +249,114 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
         store.reset(WEB_SESSION)
         store.log("web", "info", "已清空网页对话")
         return {"ok": True}
+
+    @app.get("/api/v1/stream")
+    async def stream_events(request: Request):
+        if not admin_cookie_valid(request):
+            if not runtime.api_token:
+                raise HTTPException(401, "请先登录控制台")
+            scheme, separator, token = request.headers.get("authorization", "").partition(" ")
+            if not (separator and scheme.lower() == "bearer" and matches(token, runtime.api_token)):
+                raise HTTPException(
+                    401, "请先登录控制台或提供开放接口 Token", headers={"WWW-Authenticate": "Bearer"},
+                )
+        return StreamingResponse(
+            event_stream(request.app.state.hub),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/v1/meta", dependencies=[Depends(require_api)])
+    async def api_meta(request: Request):
+        store = request.app.state.store
+        settings = store.load_settings()
+        connection = request.app.state.onebot.status()
+        persona = request.app.state.persona.snapshot(connection["connected"])
+        hub = request.app.state.hub
+        return JSONResponse({
+            "name": BOT_NAME,
+            "version": VERSION,
+            "model_ready": settings.model_ready,
+            "vision_enabled": settings.vision_enabled,
+            "audio_enabled": bool(settings.audio_model),
+            "channels": channel_catalog(
+                qq=connection, api_enabled=bool(runtime.api_token), web_session=WEB_SESSION,
+            ),
+            "persona": {
+                "mood": persona["mood"]["score"],
+                "mood_label": persona["mood"]["label"],
+                "trend_24h": persona["mood"]["trend_24h"],
+                "bond": persona["bond"]["label"],
+                "activity": persona["activity"]["state"],
+            },
+            "sessions": len(store.sessions_summary(100)),
+            "realtime": {"stream": "/api/v1/stream", "listeners": hub.listeners, "revision": hub.revision},
+        }, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/messages", dependencies=[Depends(require_api)])
+    async def api_message(body: ApiMessage, request: Request):
+        store = request.app.state.store
+        settings = store.load_settings()
+        key = api_session_key(
+            body.platform, user_id=body.user_id, group_id=body.group_id, session_id=body.session_id,
+        )
+        try:
+            result = await request.app.state.conversation.send(
+                key, body.text, images=body.images, audio=body.audio,
+                settings=settings, reason="开放接口", source="api", label=f"平台 {body.platform} 对话",
+            )
+        except InputError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except ModelError as exc:
+            raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
+        persona = request.app.state.persona.snapshot(request.app.state.onebot.status()["connected"])
+        return {
+            "reply": result.text,
+            "session": key,
+            "platform": body.platform,
+            "elapsed_ms": result.elapsed_ms,
+            "multimodal": result.multimodal,
+            "fallback": result.fallback,
+            "transcript": result.transcript,
+            "mood": persona["mood"]["score"],
+            "mood_label": persona["mood"]["label"],
+        }
+
+    @app.get("/api/v1/persona", dependencies=[Depends(require_api)])
+    async def api_persona(request: Request):
+        connection = request.app.state.onebot.status()
+        return JSONResponse(
+            request.app.state.persona.snapshot(connection["connected"]),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/sessions", dependencies=[Depends(require_api)])
+    async def api_sessions(request: Request, limit: int = Query(default=50, ge=1, le=200)):
+        rows = request.app.state.store.sessions_summary(limit)
+        return {"sessions": [
+            {
+                **describe_session(row["session_key"]),
+                "session": row["session_key"],
+                "turns": row["turns"],
+                "last_at": row["last_at"],
+            }
+            for row in rows
+        ]}
+
+    @app.post("/api/v1/sessions/reset", dependencies=[Depends(require_api)])
+    async def api_reset(body: SessionReset, request: Request):
+        session = body.session.strip()
+        if not session:
+            raise HTTPException(400, "请提供要清理的会话标识")
+        removed = request.app.state.store.reset(session)
+        detail = describe_session(session)
+        request.app.state.store.log("api", "info", f"开放接口清理了一个会话（{detail['platform']} / {detail['scope']}）")
+        return {"ok": True, "session": session, "removed": removed}
+
+    @app.get("/api/v1/events", dependencies=[Depends(require_api)])
+    async def api_events(request: Request, limit: int = Query(default=20, ge=1, le=100)):
+        events = request.app.state.store.activity()[:limit]
+        return {"events": events}
 
     @app.put("/api/settings", dependencies=[Depends(require_admin), Depends(mutation_header)])
     async def update_settings(body: Settings, request: Request):

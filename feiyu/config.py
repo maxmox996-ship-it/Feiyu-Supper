@@ -17,6 +17,7 @@ class Runtime:
     onebot_token: str = field(repr=False)
     model_api_key: str = field(repr=False)
     database: Path
+    api_token: str = ""
     model_timeout: float = 35.0
     action_timeout: float = 10.0
     media_timeout: float = 10.0
@@ -28,6 +29,7 @@ class Runtime:
             onebot_token=os.getenv("FEIYU_ONEBOT_TOKEN", "").strip(),
             model_api_key=os.getenv("FEIYU_MODEL_API_KEY", "").strip(),
             database=Path(os.getenv("FEIYU_DB_PATH", "data/feiyu.sqlite3")),
+            api_token=os.getenv("FEIYU_API_TOKEN", "").strip(),
         )
 
     def validate(self):
@@ -39,6 +41,11 @@ class Runtime:
                 raise RuntimeError(f"{name} 需使用至少 16 个无空格的 ASCII 字符")
         if self.admin_token == self.onebot_token:
             raise RuntimeError("管理后台和 OneBot 需要使用不同的 Token")
+        if self.api_token:
+            if len(self.api_token) < 16 or not self.api_token.isascii() or any(c.isspace() for c in self.api_token):
+                raise RuntimeError("FEIYU_API_TOKEN 需使用至少 16 个无空格的 ASCII 字符")
+            if self.api_token in (self.admin_token, self.onebot_token):
+                raise RuntimeError("开放接口需要与后台、OneBot 不同的 Token")
 
 
 class Settings(BaseModel):

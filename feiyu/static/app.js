@@ -1,10 +1,14 @@
 const element = (id) => document.getElementById(id);
-const sources = { onebot: "OneBot", model: "模型", system: "系统", web: "网页" };
+const sources = { onebot: "OneBot", model: "模型", system: "系统", web: "网页", api: "接口" };
 const levels = { info: "信息", warning: "警告", error: "错误" };
 
 let snapshot = null;
 let polling = null;
 let refreshing = false;
+let refreshQueued = false;
+let refreshTimer = null;
+let stream = null;
+const STREAM_LABELS = { connecting: "正在连接", live: "实时同步中", fallback: "轮询刷新中" };
 let savedSettings = null;
 let authEpoch = 0;
 let chatLoaded = false;
@@ -45,10 +49,54 @@ function feedback(id, message = "", error = false) {
   output.dataset.error = error;
 }
 
+function closeStream() {
+  if (stream) {
+    stream.close();
+    stream = null;
+  }
+}
+
+function setStreamState(state) {
+  const node = element("stream-state");
+  node.textContent = STREAM_LABELS[state] || state;
+  node.dataset.state = state;
+}
+
+function scheduleRefresh(delay = 160) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    refresh();
+  }, delay);
+}
+
+function openStream() {
+  if (stream) return;
+  if (typeof EventSource === "undefined") {
+    setStreamState("fallback");
+    return;
+  }
+  setStreamState("connecting");
+  stream = new EventSource("/api/v1/stream");
+  stream.addEventListener("ready", () => {
+    setStreamState("live");
+    scheduleRefresh(0);
+  });
+  stream.addEventListener("update", () => scheduleRefresh());
+  stream.onerror = () => {
+    setStreamState("fallback");
+    scheduleRefresh(400);
+  };
+}
+
 function showLogin(focus = false) {
   authEpoch += 1;
   clearInterval(polling);
   polling = null;
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  refreshQueued = false;
+  closeStream();
   snapshot = null;
   savedSettings = null;
   element("shell").hidden = true;
@@ -77,7 +125,8 @@ function showDashboard() {
   if (!chatLoaded && !chatLoading) loadChatHistory();
   if (!polling) polling = setInterval(() => {
     if (!document.hidden) refresh();
-  }, 4000);
+  }, 30000);
+  openStream();
 }
 
 function setStep(name, label, detail, state = "") {
@@ -470,11 +519,49 @@ function renderStatus(data) {
     mic.title = settings.audio_model ? "录制语音" : "请先在「模型与消息」填写语音转写模型";
   }
   renderPersona(data.persona);
+  renderPlatforms(data);
   element("version").textContent = `v${data.version}`;
   element("version").hidden = false;
   const protocol = location.protocol === "https:" ? "wss:" : "ws:";
   element("ws-url").textContent = `${protocol}//${location.host}${data.ws_path}`;
   element("connect-hint").hidden = settings.private_enabled === false;
+}
+
+function renderPlatforms(data) {
+  const list = element("channel-list");
+  const rows = (data.channels || []).map((channel) => {
+    const item = document.createElement("li");
+    item.className = "channel";
+    const head = document.createElement("div");
+    head.className = "channel-head";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    if (channel.connected) dot.dataset.state = "good";
+    const name = document.createElement("strong");
+    name.textContent = channel.label;
+    head.append(dot, name);
+    const detail = document.createElement("span");
+    detail.className = "muted channel-detail";
+    detail.textContent = channel.detail;
+    const tags = document.createElement("div");
+    tags.className = "channel-tags";
+    for (const cap of channel.capabilities || []) {
+      const tag = document.createElement("span");
+      tag.className = "channel-tag";
+      tag.textContent = cap;
+      tags.append(tag);
+    }
+    const endpoint = document.createElement("code");
+    endpoint.textContent = channel.endpoint;
+    item.append(head, detail, tags, endpoint);
+    return item;
+  });
+  list.replaceChildren(...rows);
+
+  element("api-base").textContent = `${location.origin}/api/v1`;
+  element("api-hint").textContent = data.api_enabled
+    ? "接口已启用：外部系统携带 Authorization: Bearer <FEIYU_API_TOKEN> 即可调用，会话按平台、群聊或用户自动隔离。"
+    : "接口尚未启用：在 .env 中添加 FEIYU_API_TOKEN（至少 16 位 ASCII 字符）并重启服务后可用。";
 }
 
 function renderSettings(settings) {
@@ -517,7 +604,10 @@ function renderLogs() {
 }
 
 async function refresh({ authenticate = false } = {}) {
-  if (refreshing) return;
+  if (refreshing) {
+    refreshQueued = true;
+    return;
+  }
   refreshing = true;
   const epoch = authEpoch;
   element("refresh").disabled = true;
@@ -548,6 +638,10 @@ async function refresh({ authenticate = false } = {}) {
   } finally {
     refreshing = false;
     element("refresh").disabled = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      scheduleRefresh(50);
+    }
   }
 }
 

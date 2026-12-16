@@ -7,8 +7,17 @@ from .config import Settings
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, notify=None):
         self.path = path
+        self._notify = notify
+
+    def _changed(self, kind: str):
+        if self._notify is None:
+            return
+        try:
+            self._notify(kind)
+        except Exception:
+            pass
 
     @contextmanager
     def connect(self):
@@ -69,6 +78,7 @@ class Store:
                    ON CONFLICT (id) DO UPDATE SET value = excluded.value""",
                 (settings.model_dump_json(),),
             )
+        self._changed("settings")
 
     def history(self, session_key: str, limit: int) -> list[dict[str, str]]:
         with self.connect() as db:
@@ -99,6 +109,7 @@ class Store:
                    )""",
                 (session_key, session_key, limit),
             )
+        self._changed("memory")
 
     def recent_turns(self, session_key: str, limit: int) -> list[dict]:
         with self.connect() as db:
@@ -128,6 +139,16 @@ class Store:
             ).fetchone()
         return row["at"] if row else None
 
+    def sessions_summary(self, limit: int = 50) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT session_key, COUNT(*) AS turns, MAX(at) AS last_at
+                   FROM turns GROUP BY session_key
+                   ORDER BY COALESCE(MAX(at), '') DESC LIMIT ?""",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def persona_state(self) -> dict | None:
         with self.connect() as db:
             row = db.execute("SELECT mood, updated_at FROM persona WHERE id = 1").fetchone()
@@ -141,6 +162,7 @@ class Store:
                                                   updated_at = excluded.updated_at""",
                 (mood, updated_at),
             )
+        self._changed("persona")
 
     def log_mood(self, mood: int, delta: int, reason: str, at: str):
         with self.connect() as db:
@@ -152,6 +174,7 @@ class Store:
                 """DELETE FROM mood_log WHERE id <
                    (SELECT id FROM mood_log ORDER BY id DESC LIMIT 1 OFFSET 199)"""
             )
+        self._changed("mood")
 
     def mood_history(self, since: str) -> list[dict]:
         with self.connect() as db:
@@ -162,9 +185,11 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def reset(self, session_key: str):
+    def reset(self, session_key: str) -> int:
         with self.connect() as db:
-            db.execute("DELETE FROM turns WHERE session_key = ?", (session_key,))
+            removed = db.execute("DELETE FROM turns WHERE session_key = ?", (session_key,)).rowcount
+        self._changed("memory")
+        return removed
 
     def log(self, source: str, level: str, detail: str):
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -177,6 +202,7 @@ class Store:
                 """DELETE FROM activity WHERE id <
                    (SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET 299)"""
             )
+        self._changed("log")
 
     def activity(self) -> list[dict]:
         with self.connect() as db:
