@@ -138,6 +138,9 @@ class InteractionTests(unittest.TestCase):
             self.assertEqual(persona["memory"]["today"], 2)
             self.assertEqual(persona["memory"]["sessions"], 1)
             self.assertEqual(persona["activity"]["state"], "正在聊天")
+            self.assertEqual(persona["mood"]["last_change"]["reason"], "网页聊天")
+            self.assertEqual(persona["mood"]["trend_24h"], 6)
+            self.assertEqual(persona["bond"]["turns"], 2)
 
             history = client.get("/api/chat").json()
             self.assertEqual([turn["question"] for turn in history["turns"]], ["你好", "第二句"])
@@ -162,6 +165,7 @@ class InteractionTests(unittest.TestCase):
                 self.exchange(socket, event(1, "在吗"), "回声：在吗")
             persona = client.get("/api/persona").json()
             self.assertEqual(persona["mood"]["score"], 65)
+            self.assertEqual(persona["mood"]["last_change"]["reason"], "QQ 回复")
             self.assertEqual(persona["memory"]["turns"], 1)
 
     def test_legacy_database_gains_turn_timestamps(self):

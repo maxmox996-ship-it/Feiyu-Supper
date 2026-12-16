@@ -61,24 +61,49 @@
         <section class="persona" aria-labelledby="persona-title">
           <div class="persona-head">
             <span class="persona-face" id="persona-face" aria-hidden="true"><i></i></span>
-            <div>
+            <div class="persona-title">
               <h2 id="persona-title">肥鱼的状态</h2>
               <p class="muted" id="persona-mood-label">正在读取状态…</p>
             </div>
             <span class="persona-activity" id="persona-activity">—</span>
           </div>
-          <div class="persona-meters">
-            <div class="meter">
-              <span class="meter-label">情绪</span>
-              <div class="meter-bar" id="mood-meter" role="meter" aria-label="情绪值"
-                   aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-                <span class="meter-fill" id="mood-fill"></span>
+          <div class="persona-grid">
+            <div class="persona-left">
+              <div class="meter">
+                <span class="meter-label">情绪</span>
+                <div class="meter-bar" id="mood-meter" role="meter" aria-label="情绪值"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span class="meter-fill" id="mood-fill"></span>
+                </div>
+                <span class="meter-value" id="mood-value">—</span>
               </div>
-              <span class="meter-value" id="mood-value">—</span>
+              <div class="meter">
+                <span class="meter-label">熟悉度</span>
+                <div class="meter-bar" id="bond-meter" role="meter" aria-label="熟悉度"
+                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span class="meter-fill" id="bond-fill"></span>
+                </div>
+                <span class="meter-value" id="bond-value">—</span>
+              </div>
+              <p class="muted persona-hint" id="bond-hint">—</p>
+              <div class="persona-facts">
+                <div class="persona-stat"><span class="muted">记忆</span><strong id="memory-value">—</strong></div>
+                <div class="persona-stat"><span class="muted">今日互动</span><strong id="today-value">—</strong></div>
+                <div class="persona-stat"><span class="muted">会话</span><strong id="sessions-value">—</strong></div>
+              </div>
             </div>
-            <div class="persona-stat"><span class="muted">记忆</span><strong id="memory-value">—</strong></div>
-            <div class="persona-stat"><span class="muted">今日互动</span><strong id="today-value">—</strong></div>
-            <div class="persona-stat"><span class="muted">会话</span><strong id="sessions-value">—</strong></div>
+            <figure class="mood-panel">
+              <figcaption class="mood-caption">
+                <span class="mood-title">24 小时情绪</span>
+                <span class="mood-trend" id="mood-trend">—</span>
+              </figcaption>
+              <div class="mood-canvas" id="mood-canvas">
+                <svg id="mood-curve" viewBox="0 0 280 72" preserveAspectRatio="none" role="img" aria-label="24 小时情绪变化曲线"></svg>
+                <div class="mood-axis" aria-hidden="true"><span>24 小时前</span><span>现在</span></div>
+              </div>
+              <p class="muted mood-note" id="mood-last">—</p>
+              <p class="muted mood-note" id="mood-next">—</p>
+            </figure>
           </div>
         </section>
         <p class="feedback" id="sync-feedback" role="status" hidden></p>

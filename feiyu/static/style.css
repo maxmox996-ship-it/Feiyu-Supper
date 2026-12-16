@@ -172,35 +172,92 @@ time { font-size: 12px; white-space: nowrap; }
 .level[data-level=error] { color: var(--negative); }
 .empty-log { padding: 12px 0 4px; }
 
-/* Persona: mood, memory and activity of the bot itself. */
+/* Persona: a small living card for mood, bond, memory and activity of the bot itself. */
 .persona {
-  display: grid; gap: 12px; padding: 13px 16px;
+  display: grid; gap: 14px; padding: 15px 16px;
   border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--raised);
 }
-.persona-head { display: flex; align-items: center; gap: 11px; }
+.persona-head { display: flex; align-items: center; gap: 12px; }
+.persona-title { min-width: 0; }
 .persona-head h2 { font-size: 15px; }
 .persona-head .muted { font-size: 12px; margin-top: 2px; }
-.persona-face { position: relative; flex: none; width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--control); background: var(--surface); transition: border-color .45s ease; }
-.persona-face::before, .persona-face::after { content: ""; position: absolute; top: 10px; width: 3px; height: 3px; border-radius: 50%; background: var(--muted); }
-.persona-face::before { left: 9px; }
-.persona-face::after { right: 9px; }
-.persona-face i { position: absolute; left: 50%; bottom: 8px; width: 9px; height: 4px; transform: translateX(-50%); border-bottom: 1.5px solid var(--muted); border-radius: 0 0 7px 7px; transition: all .45s ease; }
-.persona-face[data-mood=bright] { border-color: var(--positive); }
-.persona-face[data-mood=bright] i { width: 11px; height: 6px; border-color: var(--positive); }
-.persona-face[data-mood=quiet] i { width: 7px; height: 2px; border-radius: 2px; }
-.persona-face[data-mood=tired] i { width: 6px; height: 1px; border-radius: 0; }
-.persona-activity { margin-left: auto; padding: 3px 10px; font-size: 12px; color: var(--muted); white-space: nowrap; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); }
+.persona-face {
+  position: relative; flex: none; width: 42px; height: 42px; border-radius: 50%;
+  border: 1.5px solid var(--control); background: var(--surface);
+  transition: border-color .45s ease, box-shadow .45s ease;
+}
+.persona-face::before, .persona-face::after {
+  content: ""; position: absolute; top: 13px; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--muted); transition: background .45s ease, height .45s ease, top .45s ease;
+}
+.persona-face::before { left: 11px; }
+.persona-face::after { right: 11px; }
+.persona-face i {
+  position: absolute; left: 50%; bottom: 9px; width: 12px; height: 5px; transform: translateX(-50%);
+  border-bottom: 1.8px solid var(--muted); border-radius: 0 0 9px 9px; transition: all .45s ease;
+}
+.persona-face[data-mood=bright] { border-color: var(--positive); box-shadow: 0 0 0 4px rgba(30, 117, 78, .1); }
+.persona-face[data-mood=bright]::before, .persona-face[data-mood=bright]::after { background: var(--positive); }
+.persona-face[data-mood=bright] i { width: 15px; height: 8px; border-color: var(--positive); }
+.persona-face[data-mood=calm] { border-color: var(--accent); }
+.persona-face[data-mood=calm] i { border-color: var(--accent); }
+.persona-face[data-mood=quiet] { border-color: var(--control); }
+.persona-face[data-mood=quiet] i { width: 9px; height: 2px; border-radius: 2px; }
+.persona-face[data-mood=tired] { border-color: var(--warning); }
+.persona-face[data-mood=tired] i { width: 8px; height: 1px; border-radius: 0; }
+.persona-face[data-mood=tired]::before, .persona-face[data-mood=tired]::after {
+  top: 15px; height: 2px; border-radius: 1px; background: var(--warning);
+}
+.persona-face[data-active=true]::before, .persona-face[data-active=true]::after { animation: feiyu-blink 4.4s ease-in-out infinite; }
+@keyframes feiyu-blink { 0%, 90%, 100% { transform: scaleY(1); } 94%, 96% { transform: scaleY(.2); } }
+.persona-activity {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  font-size: 12px; color: var(--muted); white-space: nowrap;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface);
+}
+.persona-activity::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .5; }
 .persona-activity[data-state=active] { color: var(--positive); border-color: currentColor; }
-.persona-meters { display: grid; grid-template-columns: minmax(150px, 2.2fr) repeat(3, minmax(0, 1fr)); gap: 14px; align-items: center; }
-.meter { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.persona-activity[data-state=active]::before { opacity: 1; animation: feiyu-pulse 1.6s ease-out infinite; }
+@keyframes feiyu-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(30, 117, 78, .38); }
+  100% { box-shadow: 0 0 0 6px rgba(30, 117, 78, 0); }
+}
+.persona-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
+.persona-left { display: grid; gap: 9px; align-content: start; }
+.meter { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
 .meter-label, .meter-value { font-size: 12px; color: var(--muted); }
-.meter-value { font-family: var(--mono); }
+.meter-value { font-family: var(--mono); min-width: 34px; text-align: right; }
 .meter-bar { height: 6px; border-radius: 3px; background: var(--active); overflow: hidden; }
 .meter-fill { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--accent); transition: width .45s ease, background .45s ease; }
 .meter-fill[data-state=low] { background: var(--warning); }
-.persona-stat { display: grid; gap: 1px; }
+#bond-fill { background: #4f7382; }
+.persona-hint { margin-top: -4px; font-size: 12px; }
+.persona-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 2px; padding-top: 9px; border-top: 1px solid var(--rule); }
+.persona-stat { display: grid; gap: 0; }
 .persona-stat .muted { font-size: 12px; }
 .persona-stat strong { font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.mood-panel {
+  margin: 0; display: grid; gap: 5px; align-content: start; padding: 10px 12px 9px;
+  border: 1px solid var(--rule); border-radius: var(--radius-control);
+  background: var(--surface); color: var(--accent);
+}
+.mood-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mood-title { font-size: 12px; font-weight: 600; color: var(--text); }
+.mood-trend { font-size: 12px; font-family: var(--mono); color: var(--muted); }
+.mood-trend[data-state=up] { color: var(--positive); }
+.mood-trend[data-state=down] { color: var(--warning); }
+.mood-canvas { display: grid; }
+#mood-curve { display: block; width: 100%; height: 66px; overflow: visible; }
+.mood-canvas[data-state=low] #mood-curve { color: var(--warning); }
+.mood-axis { display: flex; justify-content: space-between; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.mood-point { fill: var(--surface); stroke: currentColor; stroke-width: 1.2; }
+.mood-point.down { stroke: var(--warning); }
+.mood-now { fill: currentColor; stroke: var(--surface); stroke-width: 1.5; }
+.mood-note { font-size: 12px; line-height: 1.45; }
+@media (prefers-reduced-motion: reduce) {
+  .persona-face[data-active=true]::before, .persona-face[data-active=true]::after,
+  .persona-activity[data-state=active]::before { animation: none; }
+}
 
 /* Web chat: a console-side conversation that never touches the QQ sessions. */
 .chat-icon { width: 16px; height: 12px; border: 1px solid; border-radius: 3px; }
@@ -264,8 +321,8 @@ time { font-size: 12px; white-space: nowrap; }
   .nav-item { min-height: 44px; }
   .sheet { padding: 16px; margin: 0; border-width: 1px 0 0; border-radius: 0; gap: 19px; }
   .work-grid { grid-template-columns: minmax(0, 1fr); gap: 19px; }
-  .persona-meters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
-  .meter { grid-column: 1 / -1; }
+  .persona-grid { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .mood-panel { padding: 9px 10px 8px; }
   .chat-log { max-height: 260px; }
   .bubble { max-width: 88%; }
   .media-fields { grid-template-columns: minmax(0, 1fr); }

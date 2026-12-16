@@ -44,6 +44,14 @@ class Store:
                     mood INTEGER NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS mood_log (
+                    id INTEGER PRIMARY KEY,
+                    at TEXT NOT NULL,
+                    mood INTEGER NOT NULL,
+                    delta INTEGER NOT NULL,
+                    reason TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS mood_log_by_at ON mood_log (at);
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
             if "at" not in columns:
@@ -128,11 +136,31 @@ class Store:
     def save_persona(self, mood: int, updated_at: str):
         with self.connect() as db:
             db.execute(
-                """INSERT INTO persona VALUES (1, ?, ?)
+                """INSERT INTO persona (id, mood, updated_at) VALUES (1, ?, ?)
                    ON CONFLICT (id) DO UPDATE SET mood = excluded.mood,
                                                   updated_at = excluded.updated_at""",
                 (mood, updated_at),
             )
+
+    def log_mood(self, mood: int, delta: int, reason: str, at: str):
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO mood_log (at, mood, delta, reason) VALUES (?, ?, ?, ?)",
+                (at, mood, delta, reason),
+            )
+            db.execute(
+                """DELETE FROM mood_log WHERE id <
+                   (SELECT id FROM mood_log ORDER BY id DESC LIMIT 1 OFFSET 199)"""
+            )
+
+    def mood_history(self, since: str) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT at, mood, delta, reason FROM mood_log
+                   WHERE at >= ? ORDER BY id""",
+                (since,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def reset(self, session_key: str):
         with self.connect() as db:

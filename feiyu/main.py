@@ -210,7 +210,7 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             store.log("model", "error", f"网页对话失败 · {exc}")
             raise HTTPException(502 if settings.model_ready else 400, str(exc)) from None
         store.remember(WEB_SESSION, display, result.text, settings.history_turns)
-        request.app.state.persona.react()
+        request.app.state.persona.react(reason="网页聊天")
         if result.fallback:
             store.log("model", "warning", "模型不支持图片输入，已回退为文字标记")
         detail = "网页对话已回复"

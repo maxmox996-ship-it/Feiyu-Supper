@@ -86,17 +86,145 @@ function setStep(name, label, detail, state = "") {
   element(`${name}-dot`).dataset.state = state;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const MOOD_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function svgNode(name, attrs = {}) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  return node;
+}
+
+function relativeTime(iso) {
+  const diff = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (!Number.isFinite(diff)) return "";
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
+
+function countdown(iso) {
+  const diff = Math.max(0, (new Date(iso).getTime() - Date.now()) / 1000);
+  if (diff >= 3600) return `${Math.floor(diff / 3600)} 小时 ${Math.floor((diff % 3600) / 60)} 分`;
+  return `${Math.max(1, Math.ceil(diff / 60))} 分钟`;
+}
+
+function renderMoodChart(mood) {
+  const svg = element("mood-curve");
+  const W = 280, H = 72, PAD_X = 5, PAD_Y = 8;
+  const now = Date.now();
+  const start = now - MOOD_WINDOW_MS;
+  const clamp = (value) => Math.max(0, Math.min(100, value));
+  const history = (mood.history || []).filter((row) => Number.isFinite(new Date(row.at).getTime()));
+  const points = [];
+  if (history.length) {
+    points.push({ t: start, v: clamp(history[0].mood - history[0].delta) });
+    for (const row of history) {
+      const t = Math.min(now, Math.max(start, new Date(row.at).getTime()));
+      points.push({ t, v: points[points.length - 1].v }, { t, v: clamp(row.mood) });
+    }
+    points.push({ t: now, v: clamp(mood.score) });
+  } else {
+    points.push({ t: start, v: clamp(mood.score) }, { t: now, v: clamp(mood.score) });
+  }
+
+  const values = points.map((point) => point.v);
+  let low = Math.min(...values);
+  let high = Math.max(...values);
+  if (high - low < 16) {
+    const mid = (high + low) / 2;
+    low = mid - 8;
+    high = mid + 8;
+  }
+  low = Math.max(0, low - 3);
+  high = Math.min(100, high + 3);
+  if (high - low < 1) high = low + 1;
+
+  const px = (t) => PAD_X + ((t - start) / (now - start)) * (W - PAD_X * 2);
+  const py = (value) => PAD_Y + (1 - (value - low) / (high - low)) * (H - PAD_Y * 2);
+  const line = points
+    .map((point, index) => `${index ? "L" : "M"}${px(point.t).toFixed(1)} ${py(point.v).toFixed(1)}`)
+    .join(" ");
+
+  svg.replaceChildren();
+  const gradient = svgNode("linearGradient", { id: "mood-fill-gradient", x1: "0", y1: "0", x2: "0", y2: "1" });
+  gradient.append(
+    svgNode("stop", { offset: "0", "stop-color": "currentColor", "stop-opacity": "0.24" }),
+    svgNode("stop", { offset: "1", "stop-color": "currentColor", "stop-opacity": "0" }),
+  );
+  const defs = svgNode("defs");
+  defs.append(gradient);
+  svg.append(defs);
+
+  const firstX = px(points[0].t).toFixed(1);
+  const lastX = px(points[points.length - 1].t).toFixed(1);
+  svg.append(
+    svgNode("path", { d: `${line} L${lastX} ${H} L${firstX} ${H} Z`, fill: "url(#mood-fill-gradient)" }),
+    svgNode("path", {
+      d: line, fill: "none", stroke: "currentColor", "stroke-width": "1.6",
+      "stroke-linejoin": "round", "stroke-linecap": "round",
+    }),
+  );
+  if (history.length && history.length <= 30) {
+    for (const row of history) {
+      const t = Math.min(now, Math.max(start, new Date(row.at).getTime()));
+      const dot = svgNode("circle", {
+        cx: px(t).toFixed(1), cy: py(clamp(row.mood)).toFixed(1), r: "1.9",
+        class: row.delta < 0 ? "mood-point down" : "mood-point",
+      });
+      svg.append(dot);
+    }
+  }
+  const end = points[points.length - 1];
+  svg.append(svgNode("circle", {
+    cx: px(end.t).toFixed(1), cy: py(end.v).toFixed(1), r: "3.1", class: "mood-now",
+  }));
+  svg.setAttribute(
+    "aria-label",
+    `24 小时情绪曲线：当前 ${mood.score}，期间最低 ${Math.min(...values)}、最高 ${Math.max(...values)}`,
+  );
+  element("mood-canvas").dataset.state = mood.score < 40 ? "low" : "";
+}
+
 function renderPersona(persona) {
   if (!persona) return;
-  const { mood, memory, activity } = persona;
+  const { mood, bond, memory, activity } = persona;
   const face = element("persona-face");
   face.dataset.mood = mood.score >= 80 ? "bright" : mood.score >= 60 ? "calm" : mood.score >= 40 ? "quiet" : "tired";
+  if (activity.state === "正在聊天") face.dataset.active = "true";
+  else delete face.dataset.active;
   element("persona-mood-label").textContent = `${mood.label} · 情绪 ${mood.score}/${mood.max}`;
   const fill = element("mood-fill");
   fill.style.width = `${Math.max(0, Math.min(100, mood.score))}%`;
   fill.dataset.state = mood.score < 40 ? "low" : "";
   element("mood-meter").setAttribute("aria-valuenow", String(mood.score));
   element("mood-value").textContent = String(mood.score);
+  renderMoodChart(mood);
+
+  const trend = mood.trend_24h || 0;
+  const trendNode = element("mood-trend");
+  trendNode.textContent = trend > 0 ? `24 小时 +${trend}` : trend < 0 ? `24 小时 ${trend}` : "24 小时持平";
+  trendNode.dataset.state = trend > 0 ? "up" : trend < 0 ? "down" : "";
+
+  const last = mood.last_change;
+  element("mood-last").textContent = last
+    ? `最近变化：${last.delta > 0 ? "+" : ""}${last.delta} · ${last.reason} · ${relativeTime(last.at)}`
+    : "过去 24 小时情绪没有波动，聊一句就会 +3。";
+  element("mood-next").textContent = mood.next_decay_at
+    ? `约 ${countdown(mood.next_decay_at)}后闲置回落至 ${Math.max(0, mood.score - 1)}`
+    : "情绪已到底线，再闲置也不会继续下降。";
+
+  if (bond) {
+    const bondFill = element("bond-fill");
+    bondFill.style.width = `${Math.max(0, Math.min(100, bond.score))}%`;
+    element("bond-meter").setAttribute("aria-valuenow", String(bond.score));
+    element("bond-value").textContent = `${bond.score}%`;
+    element("bond-hint").textContent = bond.next
+      ? `${bond.label} · 再聊 ${bond.remaining} 轮成为「${bond.next}」`
+      : `${bond.label} · 已经无话不谈了`;
+  }
+
   element("memory-value").textContent = `${memory.turns} 轮`;
   element("today-value").textContent = `${memory.today} 次`;
   element("sessions-value").textContent = `${memory.sessions} 个`;

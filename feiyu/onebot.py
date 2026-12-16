@@ -324,7 +324,7 @@ class OneBot:
         await connection.send_text(message, reply)
         self.store.remember(message.session_key, prompt, reply, settings.history_turns)
         if self.persona:
-            self.persona.react()
+            self.persona.react(reason="QQ 回复")
         if result.fallback:
             self.store.log("model", "warning", "模型不支持图片输入，已回退为文字标记")
         modalities = []
