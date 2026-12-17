@@ -573,6 +573,11 @@ function renderSettings(settings) {
   element("private-enabled").checked = settings.private_enabled;
   element("vision-enabled").checked = settings.vision_enabled !== false;
   element("audio-model").value = settings.audio_model || "";
+  element("proactive-enabled").checked = settings.proactive_enabled !== false;
+  element("proactive-cooldown").value = settings.proactive_cooldown_minutes;
+  element("proactive-min-messages").value = settings.proactive_min_messages;
+  element("proactive-chance").value = settings.proactive_chance;
+  element("proactive-max-per-hour").value = settings.proactive_max_per_hour;
   savedSettings = settings;
 }
 
@@ -705,6 +710,11 @@ element("settings-form").addEventListener("submit", async (event) => {
     private_enabled: element("private-enabled").checked,
     vision_enabled: element("vision-enabled").checked,
     audio_model: element("audio-model").value,
+    proactive_enabled: element("proactive-enabled").checked,
+    proactive_cooldown_minutes: element("proactive-cooldown").valueAsNumber,
+    proactive_min_messages: element("proactive-min-messages").valueAsNumber,
+    proactive_chance: element("proactive-chance").valueAsNumber,
+    proactive_max_per_hour: element("proactive-max-per-hour").valueAsNumber,
   };
   try {
     const settings = await api("/api/settings", { method: "PUT", body });

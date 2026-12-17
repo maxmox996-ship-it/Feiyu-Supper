@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .ambient import AmbientGroupChat
 from .config import BOT_NAME, VERSION, WS_PATH, Runtime, Settings
 from .conversation import Conversation, InputError
 from .events import EventHub, event_stream
@@ -108,9 +109,19 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             app.state.persona = persona
             app.state.media = media
             app.state.conversation = conversation
-            app.state.onebot = OneBot(store, model, runtime.action_timeout, persona, media)
+            onebot = OneBot(store, model, runtime.action_timeout, persona, media)
+            ambient = AmbientGroupChat(
+                store, model, persona, onebot.send_group,
+                is_connected=lambda: onebot.status()["connected"],
+            )
+            onebot.ambient = ambient
+            app.state.onebot = onebot
+            app.state.ambient = ambient
             app.state.trial = None
-            yield
+            try:
+                yield
+            finally:
+                ambient.shutdown()
 
     app = FastAPI(title=BOT_NAME, version=VERSION, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/assets", StaticFiles(directory=STATIC), name="assets")
@@ -125,6 +136,9 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
             "model_base_url": "模型 API 地址", "model_name": "模型名称",
             "system_prompt": "系统提示词", "history_turns": "保留轮数",
             "group_ids": "群号", "prompt": "试聊消息", "audio_model": "语音转写模型",
+            "proactive_enabled": "群聊陪伴开关", "proactive_cooldown_minutes": "冒泡最短间隔",
+            "proactive_min_messages": "最少新消息数", "proactive_chance": "开口概率",
+            "proactive_max_per_hour": "每小时最多冒泡次数",
             "platform": "平台标识", "session_id": "会话标识", "user_id": "用户标识",
             "group_id": "群标识", "text": "消息内容", "images": "图片", "audio": "语音",
             "session": "会话标识",
@@ -189,13 +203,15 @@ def create_app(runtime: Runtime | None = None, model_transport=None, media_trans
         store = request.app.state.store
         connection = request.app.state.onebot.status()
         hub = request.app.state.hub
+        settings = store.load_settings()
         return JSONResponse({
             "version": VERSION,
             "connection": connection,
-            "settings": store.load_settings().model_dump(),
+            "settings": settings.model_dump(),
             "model_key_set": bool(runtime.model_api_key),
             "trial": request.app.state.trial,
             "persona": request.app.state.persona.snapshot(connection["connected"]),
+            "ambient": request.app.state.ambient.status(settings),
             "events": store.activity(),
             "ws_path": WS_PATH,
             "api_enabled": bool(runtime.api_token),

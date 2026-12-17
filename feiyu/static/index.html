@@ -145,7 +145,7 @@
               <div class="field">
                 <label for="groups">启用的 QQ 群</label>
                 <input id="groups" aria-describedby="groups-hint" placeholder="输入群号，多个用逗号分隔">
-                <span class="muted hint" id="groups-hint">仅被 @ 时回复，留空则关闭群聊。</span>
+                <span class="muted hint" id="groups-hint">留空则关闭群聊；启用后 @ 它时回复，开启下方群聊陪伴后还会偶尔主动接话。</span>
               </div>
               <div class="field history-field">
                 <label for="history-turns">会话保留轮数</label>
@@ -161,6 +161,30 @@
               <div class="field switch-field">
                 <label class="switch-label"><input id="vision-enabled" type="checkbox">图片交给视觉模型理解</label>
                 <span class="muted hint">模型不支持图片时自动回退为 [图片] 标记。</span>
+              </div>
+            </div>
+            <div class="proactive-box">
+              <div class="proactive-head">
+                <label class="switch-label"><input id="proactive-enabled" type="checkbox">群聊陪伴：悄悄读群聊，偶尔冒个泡</label>
+                <span class="muted hint">开启后肥鱼会读取启用群的聊天，遇到合适话题自然接一句；@ 它回答的功能保持不变。</span>
+              </div>
+              <div class="proactive-fields">
+                <div class="field">
+                  <label for="proactive-cooldown">冒泡最短间隔（分钟）</label>
+                  <input id="proactive-cooldown" type="number" min="1" max="120" required>
+                </div>
+                <div class="field">
+                  <label for="proactive-min-messages">至少先看几条消息</label>
+                  <input id="proactive-min-messages" type="number" min="2" max="50" required>
+                </div>
+                <div class="field">
+                  <label for="proactive-chance">开口概率（0.05–1）</label>
+                  <input id="proactive-chance" type="number" min="0.05" max="1" step="0.05" required>
+                </div>
+                <div class="field">
+                  <label for="proactive-max-per-hour">每小时最多冒泡</label>
+                  <input id="proactive-max-per-hour" type="number" min="1" max="20" required>
+                </div>
               </div>
             </div>
             <div class="form-footer">

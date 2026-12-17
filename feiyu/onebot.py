@@ -35,6 +35,7 @@ class Message:
     text: str
     may_reset: bool
     attachments: tuple[Attachment, ...] = ()
+    addressed: bool = True
 
     @property
     def session_key(self):
@@ -66,10 +67,11 @@ def parse_message(event: dict, bot_id: str, settings: Settings) -> Message | Non
     group_id = None
     if kind == "group":
         group_id = account_id(event.get("group_id"))
-        if group_id is None or group_id not in settings.group_ids or not parsed.mentioned:
+        if group_id is None or group_id not in settings.group_ids:
             return None
     elif not settings.private_enabled:
         return None
+    addressed = not group_id or parsed.mentioned
 
     sender = event.get("sender")
     role = sender.get("role") if isinstance(sender, dict) else None
@@ -79,8 +81,18 @@ def parse_message(event: dict, bot_id: str, settings: Settings) -> Message | Non
     return Message(
         bot_id, sender_id, group_id, str(message_id) if message_id is not None else None,
         parsed.text, not group_id or role in ("owner", "admin"),
-        attachments=parsed.attachments,
+        attachments=parsed.attachments, addressed=addressed,
     )
+
+
+def sender_name(event: dict, fallback: str) -> str:
+    sender = event.get("sender")
+    if isinstance(sender, dict):
+        for field in ("card", "nickname"):
+            value = sender.get(field)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return fallback
 
 
 class ActionError(Exception):
@@ -96,11 +108,7 @@ class OneBotConnection:
         self.closed = False
         self.last_delivery: dict | None = None
 
-    async def send_text(self, message: Message, text: str):
-        action, field, target = (
-            ("send_group_msg", "group_id", message.group_id) if message.group_id
-            else ("send_private_msg", "user_id", message.sender_id)
-        )
+    async def _send(self, action: str, field: str, target: str, text: str):
         segments = reply_segments(text)
         echo = uuid4().hex
         result = asyncio.get_running_loop().create_future()
@@ -130,6 +138,15 @@ class OneBotConnection:
         finally:
             self.pending.pop(echo, None)
 
+    async def send_text(self, message: Message, text: str):
+        if message.group_id:
+            await self._send("send_group_msg", "group_id", message.group_id, text)
+        else:
+            await self._send("send_private_msg", "user_id", message.sender_id, text)
+
+    async def send_group(self, group_id: str, text: str):
+        await self._send("send_group_msg", "group_id", group_id, text)
+
     def resolve(self, event: dict):
         echo = event.get("echo")
         future = self.pending.get(echo) if isinstance(echo, str) else None
@@ -148,6 +165,7 @@ class OneBot:
         self.persona = persona
         self.media = media
         self.connection: OneBotConnection | None = None
+        self.ambient = None
         self.seen = OrderedDict()
         self.last_event_at: float | None = None
         self.connected_at: float | None = None
@@ -161,6 +179,13 @@ class OneBot:
             "last_event_at": self.last_event_at,
             "last_delivery": self.connection.last_delivery if self.connection else None,
         }
+
+    async def send_group(self, group_id: str, text: str):
+        """Send a message the bot decided to post on its own (no reply target)."""
+        connection = self.connection
+        if connection is None or connection.closed:
+            raise ActionError("NapCat 已断开")
+        await connection.send_group(group_id, text)
 
     def is_duplicate(self, message: Message) -> bool:
         if message.message_id is None:
@@ -217,10 +242,18 @@ class OneBot:
                 message = parse_message(event, connection.bot_id, settings)
                 if not message:
                     continue
+                if self.is_duplicate(message):
+                    continue
+                if message.group_id and self.ambient is not None:
+                    self.ambient.observe(
+                        message.group_id, message.sender_id,
+                        sender_name(event, message.sender_id), message.prompt,
+                        addressed=message.addressed,
+                    )
+                if not message.addressed:
+                    continue
                 if len(tasks) >= MAX_QUEUED:
                     self.store.log("onebot", "warning", "处理队列已满，跳过一条消息")
-                    continue
-                if self.is_duplicate(message):
                     continue
                 key = message.session_key
                 task = asyncio.create_task(
@@ -323,6 +356,8 @@ class OneBot:
             reply = reply[:MAX_TEXT - len(suffix)] + suffix
         await connection.send_text(message, reply)
         self.store.remember(message.session_key, prompt, reply, settings.history_turns)
+        if self.ambient is not None and message.group_id:
+            self.ambient.note_reply(message.group_id, reply)
         if self.persona:
             self.persona.react(reason="QQ 回复")
         if result.fallback:

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, field_validator
 WS_PATH = "/onebot/v11/ws"
 BOT_NAME = "肥鱼 Super"
 VERSION = "0.1.0"
+SILENCE = "[沉默]"
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,11 @@ class Settings(BaseModel):
     history_turns: int = Field(default=8, ge=1, le=20)
     vision_enabled: bool = True
     audio_model: str = Field(default="", max_length=100)
+    proactive_enabled: bool = True
+    proactive_cooldown_minutes: int = Field(default=10, ge=1, le=120)
+    proactive_min_messages: int = Field(default=4, ge=2, le=50)
+    proactive_chance: float = Field(default=0.35, ge=0.05, le=1.0)
+    proactive_max_per_hour: int = Field(default=3, ge=1, le=20)
 
     @field_validator("model_base_url")
     @classmethod

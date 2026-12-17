@@ -61,6 +61,16 @@ class Store:
                     reason TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS mood_log_by_at ON mood_log (at);
+                CREATE TABLE IF NOT EXISTS group_messages (
+                    id INTEGER PRIMARY KEY,
+                    group_id TEXT NOT NULL,
+                    at TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'chat'
+                );
+                CREATE INDEX IF NOT EXISTS group_messages_by_group ON group_messages (group_id, id);
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(turns)")}
             if "at" not in columns:
@@ -190,6 +200,70 @@ class Store:
             removed = db.execute("DELETE FROM turns WHERE session_key = ?", (session_key,)).rowcount
         self._changed("memory")
         return removed
+
+    # --- Ambient group chat log (kept out of turns so it never counts as a conversation turn) ---
+
+    GROUP_HISTORY_LIMIT = 400
+
+    def add_group_message(self, group_id: str, user_id: str, name: str, text: str, at: str, kind: str = "chat") -> int:
+        with self.connect() as db:
+            cursor = db.execute(
+                "INSERT INTO group_messages (group_id, at, user_id, name, text, kind) VALUES (?, ?, ?, ?, ?, ?)",
+                (group_id, at, user_id, name, text, kind),
+            )
+            message_id = cursor.lastrowid
+            db.execute(
+                """DELETE FROM group_messages WHERE group_id = ? AND id < (
+                       SELECT id FROM group_messages WHERE group_id = ?
+                       ORDER BY id DESC LIMIT 1 OFFSET ?
+                   )""",
+                (group_id, group_id, self.GROUP_HISTORY_LIMIT - 1),
+            )
+        return message_id
+
+    def group_messages(self, group_id: str, limit: int = 20) -> list[dict]:
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT * FROM (
+                       SELECT id, group_id, at, user_id, name, text, kind FROM group_messages
+                       WHERE group_id = ? ORDER BY id DESC LIMIT ?
+                   ) ORDER BY id""",
+                (group_id, limit),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def last_bot_group_message(self, group_id: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT id, at, text, kind FROM group_messages
+                   WHERE group_id = ? AND kind IN ('reply', 'proactive')
+                   ORDER BY id DESC LIMIT 1""",
+                (group_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def group_pending(self, group_id: str) -> list[dict]:
+        """Human messages seen since the bot last spoke in this group."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT COALESCE(MAX(id), 0) AS last_id FROM group_messages WHERE group_id = ? AND kind IN ('reply', 'proactive')",
+                (group_id,),
+            ).fetchone()
+            rows = db.execute(
+                """SELECT id, at, user_id, name, text FROM group_messages
+                   WHERE group_id = ? AND kind = 'chat' AND id > ?
+                   ORDER BY id""",
+                (group_id, row["last_id"]),
+            ).fetchall()
+        return [dict(item) for item in rows]
+
+    def proactive_count_since(self, group_id: str, since_at: str) -> int:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT COUNT(*) AS total FROM group_messages WHERE group_id = ? AND kind = 'proactive' AND at >= ?",
+                (group_id, since_at),
+            ).fetchone()
+        return row["total"]
 
     def log(self, source: str, level: str, detail: str):
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
