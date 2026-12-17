@@ -269,7 +269,7 @@ class CleaningTests(unittest.IsolatedAsyncioTestCase):
             "history_turns": 8,
         })
         self.assertTrue(settings.proactive_enabled)
-        self.assertEqual(settings.proactive_cooldown_minutes, 10)
+        self.assertEqual(settings.proactive_cooldown_minutes, 5)
         self.assertEqual(settings.proactive_min_messages, 4)
         self.assertEqual(settings.proactive_chance, 0.35)
         self.assertEqual(settings.proactive_max_per_hour, 8)
