@@ -272,7 +272,7 @@ class CleaningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings.proactive_cooldown_minutes, 10)
         self.assertEqual(settings.proactive_min_messages, 4)
         self.assertEqual(settings.proactive_chance, 0.35)
-        self.assertEqual(settings.proactive_max_per_hour, 3)
+        self.assertEqual(settings.proactive_max_per_hour, 8)
         with self.assertRaises(ValidationError):
             Settings(proactive_chance=2)
         with self.assertRaises(ValidationError):
